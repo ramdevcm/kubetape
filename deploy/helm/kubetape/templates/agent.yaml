@@ -1,0 +1,123 @@
+{{- if .Values.agent.enabled }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "kubetape.agentName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubetape.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: agent
+  template:
+    metadata:
+      labels:
+        {{- include "kubetape.labels" . | nindent 8 }}
+        app.kubernetes.io/component: agent
+    spec:
+      serviceAccountName: {{ include "kubetape.serviceAccountName" . }}
+      {{- if .Values.agent.priorityClass.name }}
+      priorityClassName: {{ .Values.agent.priorityClass.name }}
+      {{- end }}
+      hostPID: {{ .Values.agent.hostPID }}
+      hostNetwork: {{ .Values.agent.hostNetwork }}
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.agent.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.agent.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: agent
+          image: {{ include "kubetape.image" (list . .Values.agent.image.name .Values.agent.image.tag .Values.agent.image.fullImage) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: KUBETAPE_TOX_URL
+              value: "http://{{ include "kubetape.toxName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.tox.service.port }}/ingest"
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef: { fieldPath: spec.nodeName }
+            - name: KUBETAPE_PROC
+              value: /hostproc
+            {{- if .Values.agent.packetCapture.enabled }}
+            - name: KUBETAPE_PACKET_IFACE
+              value: {{ .Values.agent.packetCapture.iface | quote }}
+            {{- end }}
+            - name: KUBETAPE_FORWARD
+              value: {{ .Values.agent.forward | default "tagged" | quote }}
+            {{- with .Values.tox.journeyHeaders }}
+            - name: KUBETAPE_JOURNEY_HEADERS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.agent.keepHeaders }}
+            - name: KUBETAPE_KEEP_HEADERS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.agent.taggedWindow }}
+            - name: KUBETAPE_TAGGED_WINDOW
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.agent.captureNamespaces }}
+            - name: KUBETAPE_NAMESPACES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.agent.excludeNamespaces }}
+            - name: KUBETAPE_EXCLUDE_NAMESPACES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- if .Values.agent.podRegex }}
+            - name: KUBETAPE_POD_REGEX
+              value: {{ .Values.agent.podRegex | quote }}
+            {{- end }}
+            {{- if .Values.agent.metricsAddr }}
+            - name: KUBETAPE_METRICS_ADDR
+              value: {{ .Values.agent.metricsAddr | quote }}
+            {{- end }}
+            {{- if .Values.agent.excludePaths }}
+            - name: KUBETAPE_EXCLUDE_PATHS
+              value: {{ .Values.agent.excludePaths | quote }}
+            {{- end }}
+          securityContext:
+            runAsUser: 0
+            {{- if .Values.agent.privileged }}
+            privileged: true
+            {{- else }}
+            privileged: false
+            allowPrivilegeEscalation: false
+            {{- with .Values.agent.seccompProfile }}
+            seccompProfile:
+              type: {{ . }}
+            {{- end }}
+            {{- with .Values.agent.seLinuxOptions }}
+            seLinuxOptions: {{- toYaml . | nindent 14 }}
+            {{- end }}
+            capabilities:
+              drop: ["ALL"]
+              add:
+                {{- range (include "kubetape.agentCaps" . | fromYamlArray) }}
+                - {{ . }}
+                {{- end }}
+            {{- end }}
+          volumeMounts:
+            - { name: btf, mountPath: /sys/kernel/btf, readOnly: true }
+            - { name: tracefs, mountPath: /sys/kernel/debug }
+            - { name: bpffs, mountPath: /sys/fs/bpf }
+            - { name: hostproc, mountPath: /hostproc, readOnly: true }
+          resources: {{- toYaml .Values.agent.resources | nindent 12 }}
+      volumes:
+        - name: btf
+          hostPath: { path: {{ .Values.agent.hostPaths.btf }}, type: Directory }
+        - name: tracefs
+          hostPath: { path: {{ .Values.agent.hostPaths.tracefs }}, type: Directory }
+        - name: bpffs
+          hostPath: { path: {{ .Values.agent.hostPaths.bpffs }}, type: DirectoryOrCreate }
+        - name: hostproc
+          hostPath: { path: /proc, type: Directory }
+{{- end }}

@@ -1,0 +1,12 @@
+{{- if .Values.agent.priorityClass.create }}
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ .Values.agent.priorityClass.name }}
+  labels:
+    {{- include "kubetape.labels" . | nindent 4 }}
+value: {{ .Values.agent.priorityClass.value }}
+globalDefault: false
+description: "kubetape capture agent — node-level observability DaemonSet; may preempt to guarantee one pod per node."
+preemptionPolicy: PreemptLowerPriority
+{{- end }}

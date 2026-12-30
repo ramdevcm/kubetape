@@ -1,0 +1,360 @@
+name: CI
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tox:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: tox}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: tox/go.mod, cache-dependency-path: tox/go.sum}
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test -race ./...
+
+  agent:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: agent}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.25", cache-dependency-path: agent/go.sum}
+      - name: eBPF toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev linux-libc-dev
+          sudo ln -sf /usr/include/$(uname -m)-linux-gnu/asm /usr/include/asm
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: generate eBPF bindings
+        run: go generate ./...
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test -race ./...
+
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: "22"}
+      - name: syntax check
+        run: node --check ui/app.js
+      - name: entry files present
+        run: test -s ui/index.html && test -s ui/style.css
+
+  ebpf-build:
+    # compiles the three BPF objects once and packs them with the load-only checker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.25", cache-dependency-path: agent/go.sum}
+      - name: eBPF toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev linux-libc-dev
+          sudo ln -sf /usr/include/$(uname -m)-linux-gnu/asm /usr/include/asm
+      - name: build objects and checker
+        working-directory: agent
+        run: |
+          go generate ./...
+          CGO_ENABLED=0 go build -trimpath -o bpfverify ./cmd/bpfverify
+          mkdir -p ../ebpf-bundle
+          cp bpfverify capture_bpfel.o ../ebpf-bundle/
+          cp pktcapture/pkt_bpfel.o connlifecycle/conn_bpfel.o ../ebpf-bundle/
+      - uses: actions/upload-artifact@v4
+        with: {name: ebpf-bundle, path: ebpf-bundle, retention-days: 3}
+
+  # Why little-vm-helper (LVH): it is the Cilium project's maintained runner for
+  # booting real upstream kernels (5.4 .. latest, plus bpf-next) in QEMU on a plain
+  # GitHub runner, with BTF enabled. No self-hosted machines needed.
+  ebpf-verify:
+    needs: ebpf-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {kernel: "5.10", experimental: false}   # LTS floor (Amazon Linux 2, Debian 11)
+          - {kernel: "5.15", experimental: false}
+          - {kernel: "6.1", experimental: false}
+          - {kernel: "6.6", experimental: false}
+          - {kernel: "6.12", experimental: false}
+          - {kernel: "6.18", experimental: false}
+          - {kernel: "7.2", experimental: false}    # newest stable offered by LVH
+          - {kernel: "bpf-next", experimental: true} # early warning, non-blocking
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: ebpf-bundle, path: bundle}
+      - name: enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          chmod +x bundle/bpfverify
+      - name: load every BPF program in a ${{ matrix.kernel }} kernel
+        uses: cilium/little-vm-helper@v0.0.35
+        with:
+          test-name: ebpf-verify-${{ matrix.kernel }}
+          image: kind
+          image-version: ${{ matrix.kernel }}-main
+          images-folder-parent: /tmp
+          host-mount: ./
+          install-dependencies: "true"
+          cpu: 2
+          mem: 4G
+          cmd: |
+            set -x
+            uname -a
+            ls -l /sys/kernel/btf/vmlinux
+            cd /host/bundle
+            if ./bpfverify capture_bpfel.o pkt_bpfel.o conn_bpfel.o > /host/bpfverify-${{ matrix.kernel }}.log 2>&1; then
+              cat /host/bpfverify-${{ matrix.kernel }}.log
+            else
+              cat /host/bpfverify-${{ matrix.kernel }}.log
+              exit 1
+            fi
+      - name: upload verifier log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verifier-log-${{ matrix.kernel }}
+          path: bpfverify-${{ matrix.kernel }}.log
+          if-no-files-found: warn
+
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: helm lint deploy/helm/kubetape
+      - run: helm template kubetape deploy/helm/kubetape > /dev/null
+      - run: helm template kubetape deploy/helm/kubetape -f deploy/helm/kubetape/values-eks.yaml > /dev/null
+      - name: packet engine on, caps include NET_ADMIN
+        run: |
+          helm template kubetape deploy/helm/kubetape --set agent.packetCapture.enabled=true | grep -q 'NET_ADMIN'
+      - name: packet engine off, caps exclude NET_ADMIN and SYS_ADMIN
+        run: |
+          out=$(helm template kubetape deploy/helm/kubetape)
+          if echo "$out" | grep -E 'NET_ADMIN|SYS_ADMIN'; then echo "::error::unexpected capability"; exit 1; fi
+          echo "$out" | grep -q 'DAC_READ_SEARCH'
+      - name: privileged mode renders
+        run: |
+          helm template kubetape deploy/helm/kubetape --set agent.privileged=true | grep -q 'privileged: true'
+
+  images:
+    # build only (no push) so Dockerfiles stay green on every PR
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: {component: [tox, agent]}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.${{ matrix.component }}
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+  e2e-install:
+    # Proves the caps-only default: kind + locally built images + a non-root demo workload.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        packet: [false, true]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: build images (no push)
+        run: |
+          docker build -f deploy/Dockerfile.tox   -t kubetape/tox:e2e   .
+          docker build -f deploy/Dockerfile.agent -t kubetape/agent:e2e .
+      - uses: helm/kind-action@v1
+        with: {cluster_name: kubetape}
+      - run: kind load docker-image kubetape/tox:e2e kubetape/agent:e2e --name kubetape
+      - name: preflight, all nodes
+        run: scripts/preflight.sh --all-nodes
+      - name: install chart (caps only, RuntimeDefault seccomp)
+        run: |
+          helm install kubetape deploy/helm/kubetape -n kubetape --create-namespace \
+            --set tox.image.fullImage=kubetape/tox:e2e --set agent.image.fullImage=kubetape/agent:e2e \
+            --set image.pullPolicy=Never \
+            --set agent.privileged=false --set agent.seccompProfile=RuntimeDefault \
+            --set 'agent.captureNamespaces={demo}' \
+            --set agent.packetCapture.enabled=${{ matrix.packet }} \
+            --set agent.forward=tagged
+          kubectl -n kubetape rollout status deploy/kubetape-tox --timeout=180s
+          kubectl -n kubetape rollout status ds/kubetape-agent --timeout=180s
+      - name: assert agent runs without privileged and without SYS_ADMIN
+        run: |
+          kubectl -n kubetape get ds kubetape-agent -o jsonpath='{.spec.template.spec.containers[0].securityContext}'; echo
+          kubectl -n kubetape get ds kubetape-agent -o jsonpath='{.spec.template.spec.containers[0].securityContext.privileged}' | grep -qx false
+      - name: non-root demo workload
+        run: |
+          kubectl create namespace demo
+          kubectl -n demo apply -f - <<'EOF'
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata: {name: backend}
+          spec:
+            replicas: 1
+            selector: {matchLabels: {app: backend}}
+            template:
+              metadata: {labels: {app: backend}}
+              spec:
+                securityContext: {runAsNonRoot: true, runAsUser: 101, runAsGroup: 101}
+                containers:
+                  - name: nginx
+                    image: nginxinc/nginx-unprivileged:1.27
+                    ports: [{containerPort: 8080}]
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata: {name: backend}
+          spec:
+            selector: {app: backend}
+            ports: [{port: 80, targetPort: 8080}]
+          ---
+          apiVersion: v1
+          kind: Pod
+          metadata: {name: client, labels: {app: client}}
+          spec:
+            securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000}
+            containers:
+              - name: curl
+                image: curlimages/curl:8.10.1
+                command: [sleep, "3600"]
+          EOF
+          kubectl -n demo rollout status deploy/backend --timeout=120s
+          kubectl -n demo wait --for=condition=Ready pod/client --timeout=120s
+      - name: send a tagged request, assert journey and pod enrichment
+        run: |
+          kubectl -n kubetape port-forward svc/kubetape-tox 8080:8080 &
+          sleep 3
+          ID="e2e-$GITHUB_RUN_ID-${{ matrix.packet }}"
+          ok=0
+          for i in $(seq 1 20); do
+            kubectl -n demo exec client -- curl -s -o /dev/null -H "X-Test-Id: $ID" http://backend.demo/
+            sleep 3
+            if curl -sf "localhost:8080/api/journeys/$ID" > journey.json; then ok=1; break; fi
+          done
+          cat journey.json || true
+          [ "$ok" = 1 ] || { echo "::error::journey $ID never appeared"; exit 1; }
+          curl -s localhost:8080/api/entries > entries.json
+          # pod enrichment: some captured entry for this id must name a pod in namespace demo
+          python3 - "$ID" <<'PY'
+          import json, sys
+          jid = sys.argv[1]
+          j = json.load(open("journey.json"))
+          steps = j.get("steps") or []
+          assert steps, "journey has no steps"
+          named = [(s["event"]["src"], s["event"]["dst"]) for s in steps if s.get("event")]
+          hit = [1 for a, b in named if a.get("namespace") == "demo" or b.get("namespace") == "demo"]
+          assert any(a.get("pod") or b.get("pod") for a, b in named), "no pod name resolved: %r" % named
+          assert hit, "no endpoint resolved to namespace demo: %r" % named
+          print("journey ok, pods resolved:", named)
+          PY
+      - name: packet engine produced flows
+        if: ${{ matrix.packet }}
+        continue-on-error: true   # tcx needs kernel 6.6+; the runner kernel decides
+        run: |
+          uname -r
+          kubectl -n kubetape logs ds/kubetape-agent | grep -i -E "packet|pktcapture" || true
+      - name: dump on failure
+        if: failure()
+        run: |
+          kubectl -n kubetape get pods -o wide || true
+          kubectl -n kubetape describe ds kubetape-agent || true
+          kubectl -n kubetape logs ds/kubetape-agent --tail=200 || true
+          kubectl -n kubetape logs deploy/kubetape-tox --tail=100 || true
+          kubectl -n demo describe pods || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -40 || true
+          dmesg | grep -i -E "avc|apparmor|lockdown|bpf" | tail -20 || true
+
+  e2e-propagation:
+    # Journey grouping when services forward the header, drop it, run on Java, or get
+    # OpenTelemetry auto-instrumentation; plus 20 concurrent requests (no cross-journey leaks).
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: build images (no push)
+        run: |
+          docker build -f deploy/Dockerfile.tox   -t kubetape/tox:e2e   .
+          docker build -f deploy/Dockerfile.agent -t kubetape/agent:e2e .
+          docker build -t kubetape/sample:e2e test/sample
+          docker build -t kubetape/sample-java:e2e test/propagation/java
+      - uses: helm/kind-action@v1
+        with: {cluster_name: kubetape}
+      - run: kind load docker-image kubetape/tox:e2e kubetape/agent:e2e kubetape/sample:e2e kubetape/sample-java:e2e --name kubetape
+      - name: install kubetape (caps only, journey header X-Test-Id)
+        run: |
+          helm install kubetape deploy/helm/kubetape -n kubetape --create-namespace \
+            --set tox.image.fullImage=kubetape/tox:e2e --set agent.image.fullImage=kubetape/agent:e2e \
+            --set image.pullPolicy=Never --set agent.seccompProfile=RuntimeDefault \
+            --set 'agent.captureNamespaces={go-fwd,go-drop,go-conc,java-drop,java-otel}' \
+            --set agent.forward=tagged --set 'tox.journeyHeaders={X-Test-Id}'
+          kubectl -n kubetape rollout status deploy/kubetape-tox --timeout=180s
+          kubectl -n kubetape rollout status ds/kubetape-agent --timeout=180s
+      - name: cases 1, 2, 3, 5 (Go forwarded, Go dropped, Java dropped, concurrency)
+        run: test/propagation/run.sh core
+      - name: switch journey header to traceparent
+        run: |
+          helm upgrade kubetape deploy/helm/kubetape -n kubetape --reuse-values --set 'tox.journeyHeaders={traceparent}'
+          kubectl -n kubetape rollout status deploy/kubetape-tox --timeout=180s
+          kubectl -n kubetape rollout status ds/kubetape-agent --timeout=180s
+      - name: install cert-manager and the OpenTelemetry Operator
+        run: |
+          kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.16.2/cert-manager.yaml
+          kubectl -n cert-manager rollout status deploy/cert-manager-webhook --timeout=180s
+          kubectl apply -f https://github.com/open-telemetry/opentelemetry-operator/releases/latest/download/opentelemetry-operator.yaml
+          kubectl -n opentelemetry-operator-system rollout status deploy/opentelemetry-operator-controller-manager --timeout=240s
+          sleep 15   # webhook endpoints settle
+      - name: case 4 (OpenTelemetry Operator + Java agent, no app code)
+        run: test/propagation/run.sh otel
+      - name: dump on failure
+        if: failure()
+        run: |
+          kubectl -n kubetape get pods -o wide || true
+          kubectl -n kubetape logs ds/kubetape-agent --tail=200 || true
+          kubectl -n kubetape logs deploy/kubetape-tox --tail=100 || true
+          for ns in go-fwd go-drop go-conc java-drop java-otel; do kubectl -n $ns get pods -o wide || true; kubectl -n $ns describe pods | tail -60 || true; done
+          kubectl -n opentelemetry-operator-system logs deploy/opentelemetry-operator-controller-manager --tail=60 || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -40 || true
+
+  naming:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: no competitor names in the repo
+        run: |
+          if git grep -nIiE 'kubeshar[k]|pix[i]e|mitmprox[y]'; then
+            echo "::error::competitor names are not allowed in this repository"; exit 1
+          fi
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: gitleaks/gitleaks-action@v2
+        env: {GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}

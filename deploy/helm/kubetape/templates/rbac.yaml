@@ -1,0 +1,38 @@
+{{- if .Values.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "kubetape.serviceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubetape.labels" . | nindent 4 }}
+{{- end }}
+{{- if .Values.rbac.create }}
+---
+# Agent enriches src/dst IPs into pod/namespace names -> read-only pod access.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "kubetape.agentName" . }}
+  labels:
+    {{- include "kubetape.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "nodes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kubetape.agentName" . }}
+  labels:
+    {{- include "kubetape.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "kubetape.agentName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kubetape.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -1,0 +1,57 @@
+# kubetape on EKS — pulls the multi-arch images from GHCR (ghcr.io/ramdevcm/kubetape-{tox,agent})
+# and deploys a scoped canary. Use with:
+#
+#   helm upgrade --install kubetape deploy/helm/kubetape \
+#     -n kubetape --create-namespace \
+#     -f deploy/helm/kubetape/values-eks.yaml \
+#     --set agent.captureNamespaces='{shop}'
+#
+# The images are multi-arch (linux/amd64 + linux/arm64), so they run on any EKS
+# node group. On Bottlerocket (SELinux may block scoped-caps BPF load), add
+#   --set agent.privileged=true
+
+image:
+  # Always re-pull: image tags are immutable per-version (vX.Y), but Always
+  # guarantees a node never serves a stale cached layer after a re-tag.
+  pullPolicy: Always
+
+# Internal ALB. Gives a stable URL + native WS for the live stream.
+ingress:
+  enabled: true
+  host: kubetape.internal.example.com      # your internal hostname
+  certificateArn: ""                     # ACM certificate ARN for that host
+  subnets: ""                       # comma-separated subnet IDs for the internal ALB
+  groupName: kubetape
+
+clickhouse:
+  enabled: true
+  ttlDays: 7
+  auth:
+    # A password MUST be set: the official image disables network access for the
+    # 'default' user when no password is configured, which blocks tox's inserts
+    # from another pod. Override with --set clickhouse.auth.password=... ideally.
+    password: ""      # set at upgrade time: --set clickhouse.auth.password=<value>; never commit it
+  storage:
+    size: 40Gi
+    className: gp3
+
+tox:
+  service:
+    type: ClusterIP          # reach the UI via `kubectl port-forward`
+
+agent:
+  # Start scoped, not cluster-wide. Override captureNamespaces at install time.
+  captureNamespaces: []      # e.g. {shop}
+  excludeNamespaces:
+    - kube-system
+    - kubetape
+    - kube-node-lease
+    # observability / telemetry stacks — they generate the /metrics and
+    # /v1/traces noise and their own scrape traffic.
+    - odigos-system
+    - otel-collector-system
+    - victoria-metrics-k8s-stack-system
+    - monitoring
+    - observability
+  # Scoped-caps BPF load. Flip to true on Bottlerocket / hardened LSM nodes.
+  privileged: false

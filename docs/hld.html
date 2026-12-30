@@ -1,0 +1,412 @@
+<style>
+  :root {
+    --ground: #f7f9fa;
+    --panel: #ffffff;
+    --panel-2: #eef2f3;
+    --ink: #0b0f14;
+    --ink-soft: #3d4852;
+    --ink-faint: #6b7680;
+    --line: #d7dee1;
+    --teal: #0e9d8e;
+    --teal-soft: #2dd4bf;
+    --amber: #b3730a;
+    --green: #1f9d55;
+    --blue: #2b6cb0;
+    --red: #d64545;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --body: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ground: #0b0f14;
+      --panel: #121820;
+      --panel-2: #0e141b;
+      --ink: #eaf2f4;
+      --ink-soft: #a9b6bf;
+      --ink-faint: #6b7680;
+      --line: #223039;
+      --teal: #2dd4bf;
+      --teal-soft: #5eead4;
+      --amber: #f5a623;
+      --green: #34d399;
+      --blue: #60a5fa;
+      --red: #f87171;
+    }
+  }
+  :root[data-theme="light"] {
+    --ground: #f7f9fa; --panel: #ffffff; --panel-2: #eef2f3; --ink: #0b0f14;
+    --ink-soft: #3d4852; --ink-faint: #6b7680; --line: #d7dee1; --teal: #0e9d8e;
+    --teal-soft: #2dd4bf; --amber: #b3730a; --green: #1f9d55; --blue: #2b6cb0; --red: #d64545;
+  }
+  :root[data-theme="dark"] {
+    --ground: #0b0f14; --panel: #121820; --panel-2: #0e141b; --ink: #eaf2f4;
+    --ink-soft: #a9b6bf; --ink-faint: #6b7680; --line: #223039; --teal: #2dd4bf;
+    --teal-soft: #5eead4; --amber: #f5a623; --green: #34d399; --blue: #60a5fa; --red: #f87171;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--ground); color: var(--ink);
+    font-family: var(--body); line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 0 24px 96px; }
+
+  /* hero */
+  .hero { padding: 72px 0 40px; border-bottom: 1px solid var(--line); }
+  .eyebrow {
+    font-family: var(--mono); font-size: 12px; letter-spacing: 0.18em;
+    text-transform: uppercase; color: var(--teal); margin: 0 0 18px;
+  }
+  h1 {
+    font-family: var(--mono); font-weight: 600; font-size: clamp(34px, 6vw, 52px);
+    line-height: 1.05; margin: 0 0 18px; letter-spacing: -0.02em; text-wrap: balance;
+  }
+  h1 .dim { color: var(--ink-faint); }
+  .lede { font-size: 19px; color: var(--ink-soft); max-width: 62ch; margin: 0 0 28px; text-wrap: pretty; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 10px; }
+  .tag {
+    font-family: var(--mono); font-size: 12px; padding: 5px 11px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink-soft);
+  }
+  .tag b { color: var(--teal); font-weight: 600; }
+
+  h2 {
+    font-family: var(--mono); font-size: 13px; letter-spacing: 0.16em; text-transform: uppercase;
+    color: var(--ink-faint); margin: 56px 0 20px; padding-bottom: 10px; border-bottom: 1px solid var(--line);
+  }
+  h3 { font-family: var(--mono); font-size: 17px; margin: 32px 0 8px; letter-spacing: -0.01em; }
+  p { max-width: 66ch; }
+  a { color: var(--teal); }
+  code {
+    font-family: var(--mono); font-size: 0.88em; background: var(--panel-2);
+    padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line);
+  }
+</style>
+
+<div class="wrap">
+  <header class="hero">
+    <p class="eyebrow">High-Level Design · v0.8</p>
+    <h1>kubetape <span class="dim">// eBPF L7 + OSI packet capture &amp; service map</span></h1>
+    <p class="lede">
+      A node-local eBPF agent captures plaintext HTTP on the wire, resolves both ends to
+      Kubernetes services, and streams every request/response — with bodies — to a hub that
+      renders a live API feed and a service-to-service map. A second, opt-in packet engine
+      reconstructs the TCP handshake underneath each call. Self-hosted, with no pod cap and
+      no runtime kernel-header dependency.
+    </p>
+    <div class="meta-row">
+      <span class="tag">capture <b>eBPF CO-RE</b></span>
+      <span class="tag">engines <b>L7 syscall + L2–L4 tc</b></span>
+      <span class="tag">kernel <b>≥ 5.8 + BTF</b></span>
+      <span class="tag">scope <b>HTTP/1.1 + TCP</b></span>
+      <span class="tag">deploy <b>Helm</b></span>
+    </div>
+  </header>
+
+  <section>
+    <h2>Architecture</h2>
+    <p>
+      Three components. The <b>agent</b> runs as a privileged DaemonSet — one pod per node — and
+      is the only part that touches the kernel. It now carries <b>two independent capture paths</b>:
+      an always-on <b>L7 syscall engine</b> (reassembled HTTP) and an opt-in <b>packet/OSI engine</b>
+      (tc-eBPF at the NIC, TCP handshake) — see below. The <b>tox</b> hub is a stateless Go service
+      that ingests events and flows, keeps rolling windows in memory, and serves both the API and the
+      UI. The <b>UI</b> is a self-contained SPA served by tox.
+    </p>
+
+    <div class="diagram" role="img" aria-label="Data flow from node kernel through the agent DaemonSet to the tox hub and UI, across two capture engines">
+      <div class="lane">
+        <span class="lane-label">Node kernel — two eBPF engines</span>
+        <div class="box kernel">
+          <b>L7 syscall tracepoints</b> <span style="color:var(--ink-faint)">(always on)</span>
+          <span>sys_enter_write · sys_enter_read · sys_exit_read</span>
+          <span>socket tuple via task→files→fd→sock (BPF_CORE_READ)</span>
+          <span>sees reassembled HTTP — never the packets</span>
+          <span class="chip">RINGBUF → userspace</span>
+        </div>
+        <div class="box kernel" style="border-left-color: var(--red); margin-top:6px">
+          <b>Packet / OSI engine</b> <span style="color:var(--ink-faint)">(opt-in · KUBETAPE_PACKET_IFACE · CAP_NET_ADMIN)</span>
+          <span>tc (tcx) clsact, ingress + egress · passive TC_ACT_OK</span>
+          <span>parse Ethernet L2 → IPv4 L3 → TCP L4</span>
+          <span>sees packets + flags — reconstructs SYN/SYN-ACK/ACK/DATA/FIN</span>
+          <span class="chip">RINGBUF (pkt_events) → userspace</span>
+        </div>
+      </div>
+      <div class="flow-arrow">▼ ring buffers</div>
+      <div class="lane">
+        <span class="lane-label">Agent (DaemonSet)</span>
+        <div class="box agent">
+          <b>L7 capture path</b>
+          <span>reassemble TCP stream · parse HTTP/1.1</span>
+          <span>resolve IP → pod/svc (k8s informer)</span>
+          <span>orient client→server · namespace/pod filter</span>
+          <span class="chip">POST /ingest</span>
+        </div>
+        <div class="box agent" style="margin-top:6px">
+          <b>packet path (pktcapture)</b>
+          <span>fold segments into a Conn by canonical 4-tuple</span>
+          <span>handshake RTT · accept RTT · byte counts · timeline</span>
+          <span>map kernel monotonic ts → wall-clock</span>
+          <span class="chip">POST /ingest/flow</span>
+        </div>
+      </div>
+      <div class="flow-arrow">▼ HTTP (in-cluster)</div>
+      <div class="lane">
+        <span class="lane-label">tox hub (Deployment)</span>
+        <div class="box hub">
+          <b>tox</b>
+          <span>event ring (live WS) + flow ring (live) · batched ClickHouse sink</span>
+          <span>REST + WebSocket · basic auth · header redaction · serves UI</span>
+          <span class="chip">/api/ws · /api/entries · /api/map · /api/flows</span>
+        </div>
+      </div>
+      <div class="flow-arrow">▼ batched async insert (ZSTD, TTL)</div>
+      <div class="lane">
+        <span class="lane-label">ClickHouse (StatefulSet + PVC)</span>
+        <div class="box hub" style="border-left-color: var(--blue)">
+          <b>clickhouse</b>
+          <span><code>events</code> table (HTTP) + <code>flows</code> table (TCP handshake)</span>
+          <span>columnar store · GROUP BY for the map · history reads · TTL retention</span>
+        </div>
+      </div>
+      <div class="flow-arrow">▼ WebSocket + REST</div>
+      <div class="lane">
+        <span class="lane-label">Browser</span>
+        <div class="box ui">
+          <b>UI</b>
+          <span>live API feed · request/response detail + Network tab (per-call TCP)</span>
+          <span>service map (src → dst edges, p50/p95) · Packets tab (handshake diagram)</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Components</h2>
+
+    <h3>agent/ — L7 syscall engine (always on, Linux only)</h3>
+    <p>
+      CO-RE program compiled once and relocated at load against the node's
+      <code>/sys/kernel/btf/vmlinux</code> — no runtime kernel-header compilation, which is
+      exactly what breaks header-compiled tracers on newer kernels. It attaches to the
+      <code>read</code>/<code>write</code> syscall tracepoints, copies plaintext buffers to a
+      ring buffer, and reads the socket's IPv4 tuple in-kernel. Userspace reassembles the byte
+      stream, parses HTTP/1.1, resolves both IPs to pod/service via a Kubernetes informer,
+      orients the pair client→server, applies the namespace/pod filter, and POSTs each event.
+      This engine sees the <b>reassembled HTTP</b> but never the individual packets underneath.
+    </p>
+
+    <h3>agent/pktcapture/ — packet / OSI engine (opt-in, Linux only)</h3>
+    <p>
+      A second, standalone engine that runs <i>alongside</i> the L7 path and answers the other
+      question: what did the TCP connection underneath the request actually do. It attaches at the
+      network device with the <b>tcx</b> hook (kernel ≥ 6.6) on <b>both</b> directions — passive,
+      always returning <code>TC_ACT_OK</code>, dropping/mangling nothing — and walks each frame
+      <code>Ethernet (L2) → IPv4 (L3) → TCP (L4)</code> with bounds-checked direct packet access.
+      Userspace folds segments into a <code>Conn</code> keyed by the canonical 4-tuple and runs a
+      state machine that reconstructs the three-way handshake
+      (<code>SYN → SYN,ACK → ACK → DATA → FIN/RST</code>), derives handshake RTT, server-accept RTT,
+      and per-phase byte counts, and builds an ordered timeline. Kernel monotonic timestamps are
+      mapped to wall-clock so packet events align with L7 timestamps. It is enabled only when
+      <code>KUBETAPE_PACKET_IFACE</code> is set and needs <code>CAP_NET_ADMIN</code>; any failure is
+      non-fatal — the agent continues L7-only. The pure-Go decode/state-machine code carries no
+      build tag and unit-tests on any OS.
+    </p>
+
+    <h3>agent/connlifecycle/ — connection-lifecycle engine (second lightweight option)</h3>
+    <p>
+      A lighter alternative to full packet capture. Its primary hook is the
+      <code>sock/inet_sock_set_state</code> tracepoint — a stable-ABI feed of every TCP state
+      transition — folded per 4-tuple into a <code>ConnEvent</code> (opened, handshake RTT,
+      lifetime, close reason: graceful FIN vs RST). It sees connection lifecycles without touching
+      packet payloads, so it is cheaper than pktcapture where only open/close timing is needed. Its
+      optional <code>tcp_connect</code> kprobe was <b>dropped</b>: the <code>BPF_KPROBE</code> /
+      <code>PT_REGS</code> macros need a per-arch <code>__TARGET_ARCH</code> define that breaks the
+      multi-arch (bpfel + bpfeb) build, and the tracepoint already captures the
+      <code>CLOSE → SYN_SENT</code> transition of an active open, so the state machine is complete
+      without it.
+    </p>
+
+    <h3>tox/ — hub (Go, runs anywhere)</h3>
+    <p>
+      Ingests HTTP events into a thread-safe 500-entry ring and TCP flows into a separate flow ring,
+      fans events out over WebSocket, answers REST queries, aggregates the service map on demand
+      (p50/p95 edge latency), and serves the UI. Optionally dual-writes to ClickHouse for history and
+      serves persisted reads. Optional HTTP Basic Auth and sensitive-header redaction live here. No
+      eBPF, no privileges — cross-platform.
+    </p>
+
+    <h3>ui/ — SPA</h3>
+    <p>
+      Self-contained (no external network), served by tox at <code>/</code>. A live API feed with
+      request/response detail, a service-map tab, a <b>Packets</b> tab (connection list + handshake
+      sequence diagram), and a per-call <b>Network</b> tab in the Live detail pane that shows the
+      connection-level TCP view correlated to the selected HTTP call by 4-tuple.
+    </p>
+  </section>
+
+  <section>
+    <h2>Interfaces</h2>
+    <div class="tbl-scroll">
+      <table>
+        <thead><tr><th>Endpoint</th><th>Kind</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>POST /ingest</code></td><td>REST</td><td>Agent posts one captured L7 event</td></tr>
+          <tr><td><code>POST /ingest/flow</code></td><td>REST</td><td>Agent packet engine posts one TCP connection flow</td></tr>
+          <tr><td><code>GET /api/ws</code></td><td>WebSocket</td><td>Server pushes each new event live</td></tr>
+          <tr><td><code>GET /api/entries</code></td><td>REST</td><td>Recent events; live ring, or ClickHouse history with time/field filters</td></tr>
+          <tr><td><code>GET /api/entries/{id}</code></td><td>REST</td><td>Single event with full bodies</td></tr>
+          <tr><td><code>GET /api/flows</code></td><td>REST</td><td>Recent TCP connection flows, newest first</td></tr>
+          <tr><td><code>GET /api/map</code></td><td>REST</td><td>Aggregated nodes + edges (service graph), p50/p95 latency</td></tr>
+          <tr><td><code>GET /api/stats</code></td><td>REST</td><td>Count · nodes · requests/sec</td></tr>
+          <tr><td><code>GET /api/journeys</code></td><td>REST</td><td>Calls grouped by a request header (<code>KUBETAPE_JOURNEY_HEADERS</code>, default <code>X-Test-Id</code>); <code>?since=</code> reads ClickHouse</td></tr>
+          <tr><td><code>GET /api/journeys/{id}</code></td><td>REST</td><td>One journey: ordered steps across every service that carried the header, plus untagged downstream calls attributed by timing containment</td></tr>
+          <tr><td><code>GET /api/journeys/{id}/export</code></td><td>REST</td><td>Download the journey JSON</td></tr>
+          <tr><td><code>POST /api/journeys/{id}/replay</code></td><td>REST</td><td>Replay the journey at a target host; async, returns the run</td></tr>
+          <tr><td><code>GET /api/replays/{run}</code></td><td>REST</td><td>Run status and per-step pass/fail, latency, chained ids, diffs</td></tr>
+          <tr><td><code>GET /healthz</code></td><td>REST</td><td>Liveness/readiness (auth-exempt)</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p style="margin-top:18px">
+      Every event carries <code>src</code> and <code>dst</code> as <code>{ip, port, pod, namespace}</code>,
+      the <code>request</code> (method, path, headers, body) and <code>response</code> (status,
+      headers, body), and <code>durationMs</code>. Bodies over 64&nbsp;KB are truncated; binary
+      bodies are base64-encoded with <code>bodyEncoding</code> set. Sensitive header values are
+      redacted before render.
+    </p>
+    <p>
+      A flow (<code>ConnFlow</code>) carries <code>src</code>/<code>dst</code>, the connection
+      <code>state</code>, <code>handshakeMs</code> and <code>acceptMs</code>, byte counts each
+      direction, packet count, and the ordered handshake <code>timeline</code>
+      (<code>SYN</code>/<code>SYN,ACK</code>/<code>ACK</code>/<code>DATA</code>/<code>FIN</code>).
+      Flows are emitted only once the handshake completes or the connection closes — one row per
+      connection, not per packet — so the volume stays low. tox keeps them in a live ring and
+      async-inserts them into the <code>flows</code> table.
+    </p>
+  </section>
+
+  <section>
+    <h2>Why CO-RE — the kernel wall</h2>
+    <div class="callout">
+      <p style="margin-top:0">
+        Header-compiled tracers ship a fixed set of kernel headers and compile their eBPF on the
+        node at load. When the node runs a kernel newer than the bundled headers, that compile
+        fails and capture silently dies — the failure mode seen on 6.12 nodes.
+      </p>
+      <p style="margin-bottom:0">
+        kubetape compiles its eBPF <b>once</b> and relies on <b>BTF + CO-RE relocation</b> at load,
+        so one artifact runs across kernel versions with no on-node compilation. Requirement:
+        kernel ≥ 5.8 with BTF present. On hardened distros where an LSM blocks the scoped-caps
+        BPF load (e.g. Bottlerocket SELinux), install with <code>agent.privileged=true</code>.
+      </p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Scope</h2>
+    <p><b>Captured today:</b> plaintext HTTP/1.1 (L7 syscall engine, always on), TCP handshake +
+      connection lifecycle (opt-in packet/OSI and conn-lifecycle engines), source/destination
+      service resolution, live feed, request/response bodies, service map with p50/p95 edge latency,
+      namespace/pod capture filtering, ClickHouse history with time/field filters, basic auth +
+      header redaction, Helm deploy, header-correlated journeys with JSON export and hub-side replay with response diffing.</p>
+    <p><b>Not yet:</b> TLS/mTLS decryption (needs uprobes on the TLS library), HTTP/2 &amp; gRPC,
+      database protocols, IPv6 on the packet engine. Known refinement: server-side captures can
+      produce duplicate <code>unknown → service</code> edges pending dedup.</p>
+  </section>
+
+  <section>
+    <h2>Changelog</h2>
+    <p style="font-size:14px;color:var(--ink-faint);margin-top:-6px">
+      This document tracks functional changes. Each entry is a capability shift, not a commit.
+    </p>
+    <ul class="log">
+      <li><span class="v">v0.1</span> Initial system: eBPF HTTP/1.1 capture, tox hub (REST + WS + UI), Helm chart, k3s integration test (frontend→orders→payments).</li>
+      <li><span class="v">v0.1</span> Service map: eBPF in-kernel socket-tuple capture, IP→pod/service informer, client→server orientation, <code>/api/map</code> + map UI tab.</li>
+      <li><span class="v">v0.1</span> Capture scoping: namespace + pod regex filter (<code>agent.captureNamespaces</code>, <code>agent.podRegex</code>).</li>
+      <li><span class="v">v0.1</span> UI overhaul: dense live stream with protocol/method/status badges, src→dst flow, KFL-style field filters, tabbed request/response detail with copy, richer service map.</li>
+      <li><span class="v">v0.1</span> Distribution: multi-arch images (linux/amd64 + arm64) published to <code>ghcr.io/ramdevcm/kubetape-tox</code> / <code>ghcr.io/ramdevcm/kubetape-agent</code>; Helm <code>values-eks.yaml</code> for a scoped EKS canary. Verified pulling from registry on k3s.</li>
+      <li><span class="v">v0.1</span> Verified on a production EKS cluster: eBPF loaded on ~40 nodes, capturing real HTTP across 30 nodes at ~22 rps with service resolution.</li>
+      <li><span class="v">v0.2</span> Noise filter: drop telemetry/health paths (<code>/metrics</code>, <code>/v1/traces</code>, probes) at the agent via <code>KUBETAPE_EXCLUDE_PATHS</code>.</li>
+      <li><span class="v">v0.2</span> Source resolution: index node internal IPs → <code>node/&lt;name&gt;</code> so hostNetwork / node-level initiators resolve instead of showing a bare IP.</li>
+      <li><span class="v">v0.2</span> UI fixes: wire the missing bootstrap — WebSocket connect, initial load, stats polling, and the Overview/Request/Response detail-tab switching.</li>
+      <li><span class="v">v0.3</span> Service map redesign: collapse pods to their owning workload (one node per Deployment/StatefulSet, not per pod); force-directed layout with circular nodes, a health ring coloured by error ratio, and edge width scaled by call volume. Datadog-style topology instead of a rigid colliding grid.</li>
+      <li><span class="v">v0.3</span> Body decompression: decode <code>gzip</code>/<code>deflate</code> response &amp; request bodies at the agent so payloads are readable instead of binary garbage. Map drops self-loops (intra-workload chatter) and redundant labels; telemetry namespaces excluded by default.</li>
+      <li><span class="v">v0.5</span> Persistence: optional ClickHouse sink. tox dual-writes to an in-memory ring (live WS) and batches events into a single-node ClickHouse StatefulSet (async insert, ZSTD-compressed bodies, 7-day TTL) for history and fast aggregate queries. Best-effort — never blocks ingest; disabled when <code>KUBETAPE_CH_ADDR</code> is unset.</li>
+      <li><span class="v">v0.6</span> Access control: optional HTTP Basic Auth on the UI + API (bcrypt-hashed users from a k8s Secret, constant-time verify, <code>/healthz</code> exempt for probes). Auth lives in tox, not ClickHouse. <code>tox-hash</code> helper generates password hashes.</li>
+      <li><span class="v">v0.6</span> Sensitive-header redaction: header values matching a secret-name pattern (auth, cookie, token, api-key, …) are masked in the UI so credentials never render in plaintext.</li>
+      <li><span class="v">v0.7</span> Map latency fix: edges now report <b>p50/p95</b> per-call latency (percentiles over durations), not a sum/avg, so one hung or long-poll connection no longer distorts an edge. Also fixes the request-duration accounting bug.</li>
+      <li><span class="v">v0.7</span> History queries: <code>/api/entries</code> can read from ClickHouse with time-range (<code>since</code>/<code>until</code>) and field filters, not just the live in-memory ring — searchable history beyond the 500-entry window.</li>
+      <li><span class="v">v0.7</span> External endpoints: unresolved off-cluster IPs are labelled <code>external/&lt;ip&gt;</code> in the feed and map instead of showing a bare address.</li>
+      <li><span class="v">v0.8</span> Packet / OSI engine: a second, opt-in eBPF engine (<code>agent/pktcapture/</code>) attaches via tcx at the NIC (ingress + egress, passive), parses Ethernet→IPv4→TCP, and reconstructs the TCP handshake (SYN/SYN-ACK/ACK/DATA/FIN) per connection with handshake/accept RTT and byte counts. Gated on <code>KUBETAPE_PACKET_IFACE</code> + <code>CAP_NET_ADMIN</code>; non-fatal, L7 capture unaffected.</li>
+      <li><span class="v">v0.8</span> Flows data path: agent packet engine → <code>POST /ingest/flow</code> → tox flow ring + ClickHouse <code>flows</code> table (handshake timing + timeline, ZSTD, TTL) → <code>GET /api/flows</code> → UI. One row per connection, not per packet.</li>
+      <li><span class="v">v0.8</span> Conn-lifecycle engine: a lighter second option (<code>agent/connlifecycle/</code>) hooked on the <code>inet_sock_set_state</code> tracepoint for TCP state transitions (open, handshake RTT, lifetime, FIN vs RST). The optional <code>tcp_connect</code> kprobe was dropped — its per-arch <code>PT_REGS</code> macros break the multi-arch build and the tracepoint already suffices.</li>
+      <li><span class="v">v0.10</span> UI shell: left sidebar with a logo mark and view navigation (Live, Map, Packets, Journeys, with live counts), per-view header with title and one-line purpose, Live-only filter/history controls, refreshed graphite palette with the signal colour reserved for healthy/flowing state, sentence-case labels. Deep links for every view (<code>#map</code>, <code>#journeys/&lt;id&gt;/replay</code>).</li>
+      <li><span class="v">v0.10</span> Service map redesign: the spring simulation is gone. Layout is a deterministic left-to-right layering (callers with no inbound edges first, each service one column right of its deepest caller, rows ordered by their callers' rows), recomputed only when the set of nodes and edges changes, so the 3s refresh changes numbers and colours but never moves anything. Edge stats sit in pills at the curve midpoints, shown for the heaviest edges and on hover for the rest. Dragging still pins a node.</li>
+      <li><span class="v">v0.10</span> Prefixed journey headers: a <code>KUBETAPE_JOURNEY_HEADERS</code> entry may be <code>name=prefix</code>, making the header a journey key (and a forwarding tag) only when its value starts with the prefix. Lets a header the platform already propagates hop-to-hop but also generates on every request (a transaction id) carry a journey across services whose outbound calls are otherwise TLS to a load balancer, without forwarding the platform's own generated ids.</li>
+      <li><span class="v">v0.10</span> Replay defaults: the target defaults to where the recording was sent (<code>replayTarget</code>, from the captured <code>Host</code> and <code>X-Forwarded-Proto</code>), so a replay needs no input. Credentials are redacted at capture by design; <code>agent.keepHeaders</code> (<code>KUBETAPE_KEEP_HEADERS</code>) is the per-environment opt-in to keep named headers such as <code>Authorization</code> verbatim, enabled on stage where only tagged journeys are recorded.</li>
+      <li><span class="v">v0.10</span> Replay from the hub: <code>POST /api/journeys/{id}/replay</code> re-sends a journey's client-driven steps at a target host in recorded order, chains ids a later step reused from an earlier response (the live value replaces the recorded one, and the minting field is excused in the producer's own diff), and diffs every response against the recording (status, then JSON structurally with timestamps/ids/nonces excused, else bytes). Replayed requests carry the journey header set to the run's tag, so the replay is itself recorded as a journey and can be compared hop by hop. Recorded credentials are redacted at capture, so live ones are supplied as header overrides. Runs are async and polled; a Replay panel in the Journeys tab shows per-step pass/fail, latency, chained values and diffs. The HAR and keploy exports were removed; the journey JSON export remains.</li>
+      <li><span class="v">v0.9</span> Tagged-only forwarding (<code>agent.forward: tagged</code>): the agent keeps the journey decision local. Only requests carrying a journey header, plus the calls a process makes within <code>taggedWindow</code> (10s) of parsing one, are POSTed to the hub; everything else is captured and dropped on the node, and packet-flow export is off. Motivation: with the hub in one AZ, forwarding every request's bodies from every node was billed as inter-AZ transfer. The window opens when the tagged <em>request</em> is parsed, not when its event completes, because downstream calls finish before their parent.</li>
+      <li><span class="v">v0.9</span> Agent syscall coverage: capture now hooks <code>writev</code>/<code>readv</code>, <code>sendto</code>/<code>recvfrom</code> and <code>sendmsg</code>/<code>recvmsg</code> alongside <code>read</code>/<code>write</code>, walking iovecs in-kernel. Node (libuv) answers with <code>writev([headers, body])</code>, so every Express response with a body was invisible and stale requests got paired with the next bodiless 304 (seen as mis-paired 304s on a staging Express service). A single syscall is now copied as up to 16 chunks instead of 4&nbsp;KB, <code>close()</code> emits a marker so a reused fd never inherits pending requests, and durations are fractional ms. <code>submit_chunk</code> became a global BPF function so the verifier checks it once.</li>
+      <li><span class="v">v0.9</span> Journeys: tox groups every captured call by the value of a request header (<code>KUBETAPE_JOURNEY_HEADERS</code>, default <code>X-Test-Id</code>; <code>traceparent</code> reduces to its trace-id). One tagged run through N services becomes one ordered journey with per-hop caller→service. Untagged calls a pod makes while serving a tagged step are attributed by <b>timing containment</b> and labelled as such; ambiguous overlaps are counted, never guessed. Agent timestamps moved to nanosecond precision for this. <code>/api/journeys</code>, a <b>Journeys</b> UI tab (list · service chain · step waterfall · per-call detail), <code>journey:</code> live filter, ClickHouse <code>journey</code> column for history, and export as JSON / HAR / keploy test-set (replayable with <code>keploy test --base-path</code>).</li>
+      <li><span class="v">v0.8</span> UI: new <b>Packets</b> tab (connection list + inline-SVG handshake sequence diagram) and a per-call <b>Network</b> tab in the Live detail pane that correlates the connection-level TCP view to the selected HTTP call by 4-tuple + time window.</li>
+      <li><span class="v">v0.8</span> Distribution: images can also be mirrored to a private registry (override <code>tox.image.fullImage</code> / <code>agent.image.fullImage</code>)</li>
+    </ul>
+  </section>
+</div>
+
+<style>
+  .callout {
+    border: 1px solid var(--line); border-left: 4px solid var(--amber);
+    background: var(--panel); border-radius: 12px; padding: 20px 22px;
+  }
+  .callout p { max-width: none; font-size: 15px; }
+  ul.log { list-style: none; padding: 0; margin: 8px 0 0; display: flex; flex-direction: column; gap: 12px; }
+  ul.log li {
+    font-size: 14px; color: var(--ink-soft); padding-left: 78px; position: relative;
+    max-width: 70ch; line-height: 1.55;
+  }
+  ul.log .v {
+    position: absolute; left: 0; top: 0; font-family: var(--mono); font-size: 11px;
+    color: var(--teal); background: var(--panel-2); border: 1px solid var(--line);
+    padding: 2px 8px; border-radius: 6px;
+  }
+  .diagram {
+
+<style>
+  .tbl-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 11px 16px; border-bottom: 1px solid var(--line); }
+  th {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--ink-faint); background: var(--panel-2);
+  }
+  tr:last-child td { border-bottom: none; }
+  td { color: var(--ink-soft); }
+  .diagram { display: flex; flex-direction: column; gap: 4px; margin: 28px 0; }
+  .lane { display: flex; flex-direction: column; gap: 6px; }
+  .lane-label {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--ink-faint);
+  }
+  .box {
+    display: flex; flex-direction: column; gap: 4px; padding: 16px 18px; border-radius: 12px;
+    border: 1px solid var(--line); background: var(--panel); border-left-width: 4px;
+  }
+  .box b { font-family: var(--mono); font-size: 15px; }
+  .box span { font-size: 13px; color: var(--ink-soft); }
+  .box .chip {
+    align-self: flex-start; margin-top: 6px; font-family: var(--mono); font-size: 11px;
+    color: var(--teal); background: var(--panel-2); border: 1px solid var(--line);
+    padding: 3px 9px; border-radius: 6px;
+  }
+  .box.kernel { border-left-color: var(--amber); }
+  .box.agent  { border-left-color: var(--teal); }
+  .box.hub    { border-left-color: var(--blue); }
+  .box.ui     { border-left-color: var(--green); }
+  .flow-arrow {
+    font-family: var(--mono); font-size: 12px; color: var(--ink-faint);
+    padding: 6px 0 6px 6px;
+  }
+</style>

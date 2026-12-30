@@ -1,0 +1,85 @@
+name: Overhead benchmark
+# Manual only. Compares a no-capture baseline, kubetape, and (optionally) one
+# third-party capture tool on the same workload in a kind cluster.
+# The third-party tool is supplied through the inputs below and never named in
+# this repository.
+on:
+  workflow_dispatch:
+    inputs:
+      setups:
+        description: "Setups to run (space separated): baseline kubetape kubetape-tagged reference"
+        default: "baseline kubetape kubetape-tagged reference"
+      rates:
+        description: "Request rates in req/s (space separated)"
+        default: "100 300 600"
+      duration:
+        description: "Measured window per run"
+        default: "60s"
+      repeats:
+        description: "Repetitions per rate (medians reported)"
+        default: "3"
+      reference_repo_url:
+        description: "Helm repo URL of the reference tool (empty = skip the reference setup)"
+        default: ""
+      reference_chart:
+        description: "Chart as <repo>/<name>, using the repo alias 'reference'"
+        default: ""
+      reference_version:
+        description: "Pinned chart version of the reference tool"
+        default: ""
+      reference_set_args:
+        description: "Extra helm args for the reference tool, e.g. --set key=value"
+        default: ""
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: load pinned versions
+        run: |
+          set -a; source bench/config.env; set +a
+          for v in KIND_VERSION KIND_NODE_IMAGE HELM_VERSION; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
+      - uses: azure/setup-helm@v4
+        with: {version: "${{ env.HELM_VERSION }}"}
+      - name: kind
+        uses: helm/kind-action@v1
+        with:
+          version: ${{ env.KIND_VERSION }}
+          node_image: ${{ env.KIND_NODE_IMAGE }}
+          cluster_name: bench
+          config: bench/kind.yaml
+      - uses: docker/setup-buildx-action@v3
+      - name: build and load kubetape images
+        run: |
+          docker build -f deploy/Dockerfile.tox   -t kubetape/tox:bench   .
+          docker build -f deploy/Dockerfile.agent -t kubetape/agent:bench .
+          kind load docker-image kubetape/tox:bench kubetape/agent:bench --name bench
+      - name: record environment
+        run: |
+          mkdir -p bench/out
+          { uname -a; nproc; free -m; kubectl version; helm version --short; git rev-parse HEAD; } | tee bench/out/environment.txt
+      - name: run benchmark
+        env:
+          SETUPS: ${{ inputs.setups }}
+          RATES: ${{ inputs.rates }}
+          DURATION: ${{ inputs.duration }}
+          REPEATS: ${{ inputs.repeats }}
+          KUBETAPE_TOX_IMAGE: kubetape/tox:bench
+          KUBETAPE_AGENT_IMAGE: kubetape/agent:bench
+          REFERENCE_REPO_URL: ${{ inputs.reference_repo_url }}
+          REFERENCE_CHART: ${{ inputs.reference_chart }}
+          REFERENCE_VERSION: ${{ inputs.reference_version }}
+          REFERENCE_SET_ARGS: ${{ inputs.reference_set_args }}
+        run: bench/run.sh
+      - name: job summary
+        if: always()
+        run: test -f bench/out/results.md && cat bench/out/results.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-results
+          path: bench/out

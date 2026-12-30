@@ -1,0 +1,24 @@
+# build outputs
+tox/tox
+agent/kubetape-agent
+agent/*_bpfel.go
+agent/*_bpfeb.go
+agent/*_bpfel.o
+agent/*_bpfeb.o
+agent/pktcapture/*_bpfel.go
+agent/pktcapture/*_bpfeb.go
+agent/pktcapture/*_bpfel.o
+agent/pktcapture/*_bpfeb.o
+agent/connlifecycle/*_bpfel.go
+agent/connlifecycle/*_bpfeb.go
+agent/connlifecycle/*_bpfel.o
+agent/connlifecycle/*_bpfeb.o
+*.log
+
+# local
+.DS_Store
+.idea/
+.vscode/
+__pycache__/
+*.pyc
+bench/out/

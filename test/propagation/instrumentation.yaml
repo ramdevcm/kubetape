@@ -1,0 +1,10 @@
+apiVersion: opentelemetry.io/v1alpha1
+kind: Instrumentation
+metadata: {name: kubetape-propagation, namespace: java-otel}
+spec:
+  propagators: [tracecontext]
+  sampler: {type: parentbased_always_on}
+  env:
+    - {name: OTEL_TRACES_EXPORTER, value: none}
+    - {name: OTEL_METRICS_EXPORTER, value: none}
+    - {name: OTEL_LOGS_EXPORTER, value: none}

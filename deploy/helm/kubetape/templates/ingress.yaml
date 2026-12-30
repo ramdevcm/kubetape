@@ -1,0 +1,42 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "kubetape.toxName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubetape.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tox
+  annotations:
+    alb.ingress.kubernetes.io/scheme: {{ .Values.ingress.scheme | quote }}
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/group.name: {{ .Values.ingress.groupName | quote }}
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/certificate-arn: {{ .Values.ingress.certificateArn | quote }}
+    {{- with .Values.ingress.subnets }}
+    alb.ingress.kubernetes.io/subnets: {{ . | quote }}
+    {{- end }}
+    # tox health endpoint is /healthz (not /health).
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+    # Raise the ALB idle timeout well above the tox WS ping period (30s) so the
+    # live-stream WebSocket is not cut mid-connection (default is 60s).
+    alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds={{ .Values.ingress.idleTimeoutSeconds }}
+    {{- with .Values.ingress.extraAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className | quote }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "kubetape.toxName" . }}
+                port:
+                  number: {{ .Values.tox.service.port }}
+{{- end }}

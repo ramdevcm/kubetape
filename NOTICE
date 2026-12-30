@@ -1,0 +1,11 @@
+kubetape
+Copyright 2026 The kubetape authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE),
+except for the eBPF C sources, which are dual-licensed "GPL-2.0-only OR
+BSD-2-Clause" (see LICENSES/) because the Linux kernel requires a GPL-compatible
+license for programs that use GPL-only helpers. agent/bpf/vmlinux.h is generated
+from the Linux kernel's BTF and remains under the kernel's GPL-2.0 terms.
+
+Third-party dependencies keep their own licenses (Apache-2.0, MIT, BSD-3-Clause);
+see each module's go.mod / go.sum.

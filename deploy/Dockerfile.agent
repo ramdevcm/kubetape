@@ -1,0 +1,56 @@
+# kubetape agent — Linux-only eBPF capture agent (CO-RE, cilium/ebpf).
+#
+# Build from the REPO ROOT:
+#   docker build -f deploy/Dockerfile.agent -t kubetape/agent:dev .
+#
+# NOTES
+# - The BPF C is compiled at BUILD time by bpf2go (clang -target bpf) and the
+#   resulting bytecode is embedded in the Go binary. Nothing is compiled on the
+#   node — relocation happens at load time against /sys/kernel/btf/vmlinux
+#   (CO-RE). This is the whole point: no runtime kernel-header dependency.
+# - Therefore the BUILDER needs clang/llvm + libbpf headers; the RUNTIME image
+#   needs nothing but the static binary.
+# - linux/amd64 and linux/arm64 both work; bpf2go emits per-endianness objects.
+
+# ---------- build stage ----------
+# Native BUILD arch, cross-compile the Go binary to TARGET arch (avoids QEMU
+# segfaults on the amd64 Go toolchain). bpf2go/clang run on the native builder
+# and always emit both endian objects (capture_bpfel.o / capture_bpfeb.o), so
+# the embedded BPF bytecode is correct for either target arch.
+FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS build
+ARG TARGETARCH
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        clang llvm libbpf-dev linux-libc-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# asm/types.h etc. live under an arch-qualified dir on Debian; make them visible
+# to clang -target bpf.
+RUN ln -sf /usr/include/$(uname -m)-linux-gnu/asm /usr/include/asm || true
+
+WORKDIR /src/agent
+
+COPY agent/go.mod agent/go.su[m] ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+
+COPY agent/ ./
+
+# Regenerate the eBPF bindings (agent code is expected to carry
+# //go:generate go run github.com/cilium/ebpf/cmd/bpf2go ... directives).
+# If generated *_bpfel.go files are already committed, this is a no-op refresh.
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go generate ./... && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/kubetape-agent .
+
+# ---------- runtime stage ----------
+# Static binary + embedded BPF bytecode: distroless static is enough.
+# Runs as root because loading BPF + hostPID inspection requires it (the
+# pod-level caps are granted in the DaemonSet securityContext).
+FROM gcr.io/distroless/static-debian12
+
+COPY --from=build /out/kubetape-agent /kubetape-agent
+
+ENV KUBETAPE_TOX_URL=http://kubetape-tox.kubetape.svc.cluster.local:8080
+
+ENTRYPOINT ["/kubetape-agent"]

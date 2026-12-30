@@ -1,0 +1,181 @@
+# kubetape Helm values.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# commonLabels are stamped on every resource + pod (via kubetape.labels). Use for
+# cluster policies that mandate labels (e.g. Kyverno require-labels policies that mandate
+# team/environment labels). Empty by default.
+commonLabels: {}
+
+image:
+  registry: ghcr.io
+  repository: ramdevcm
+  # singleRepo: false => ref is "<registry>/<repository>/kubetape-<component>:<tag|appVersion>",
+  # e.g. ghcr.io/ramdevcm/kubetape-tox:1.2.3. true => "<registry>/<repository>:<component>"
+  # (one repo, component as tag), useful for mirroring into a single repo.
+  singleRepo: false
+  # image tags default to .Chart.AppVersion; override per component if needed.
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+# ---------------- tox (hub: ingest + REST/WS API + UI) ----------------
+tox:
+  enabled: true
+  image:
+    name: tox
+    tag: ""              # "" => Chart.appVersion
+    fullImage: ""        # set to use a verbatim ref, e.g. ghcr.io/ramdevcm/kubetape-tox:1.2.3
+  replicas: 1
+  addr: ":8080"
+  # HTTP Basic Auth for the UI + API (/healthz stays exempt for probes).
+  # Generate a hash: `cd tox && go run ./cmd/tox-hash <password>`
+  auth:
+    enabled: false
+    users: []            # e.g. ["admin:$2a$10$....", "viewer:$2a$10$...."]
+  service:
+    type: ClusterIP      # LoadBalancer / NodePort to expose the UI directly
+    port: 8080
+  # ringSize: max in-memory events (0 => image default of 500)
+  ringSize: 0
+  # journeyHeaders: request headers whose value groups calls into a journey
+  # (Journeys tab, /api/journeys). First header present wins. "traceparent" is
+  # reduced to its trace-id. Avoid names matching the agent's redaction regex
+  # (token|secret|key|password|auth|cookie|credential|signature) — those values
+  # never leave the node.
+  # An entry may carry a value prefix, "name=prefix": the header then counts as a
+  # journey key only when its value starts with the prefix. Use it for a header
+  # your platform already forwards hop-to-hop but also generates on every request
+  # (e.g. "x-request-id=KTX-"), so only tester-chosen ids are tracked.
+  journeyHeaders:
+    - X-Test-Id
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 1Gi }
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    readOnlyRootFilesystem: true
+    allowPrivilegeEscalation: false
+    capabilities: { drop: ["ALL"] }
+
+# ---------------- agent (eBPF capture DaemonSet) ----------------
+agent:
+  enabled: true
+  image:
+    name: agent
+    tag: ""
+    fullImage: ""        # set to use a verbatim ref, e.g. ghcr.io/ramdevcm/kubetape-agent:1.2.3
+  # packetCapture: optional second capture engine (tc-eBPF at the NIC) that
+  # records TCP handshakes / OSI L3-L4 flows. Off by default; needs CAP_NET_ADMIN.
+  packetCapture:
+    enabled: false
+    iface: eth0          # node NIC to attach tc ingress+egress
+  # privileged: false (default) grants only the capabilities listed below and
+  # drops everything else. Set true only as a last resort, if the node's LSM
+  # (e.g. Bottlerocket SELinux) rejects the caps-only BPF load. Per-capability
+  # rationale: docs/install/permissions.md.
+  privileged: false
+  capabilities:
+    - BPF               # load eBPF programs and create maps (kernel >= 5.8)
+    - PERFMON           # attach tracepoint programs (perf_event_open)
+    - SYS_RESOURCE      # lift RLIMIT_MEMLOCK on kernels < 5.11
+    - SYS_PTRACE        # readlink /proc/<pid>/fd of other users' processes (socket -> pod)
+    - DAC_READ_SEARCH   # traverse /proc/<pid>/fd (mode 0500, owned by the workload's uid)
+    # NET_ADMIN is added by the chart only when packetCapture.enabled=true.
+  # seccompProfile: "" keeps the runtime default for the cluster. Set "Unconfined"
+  # if a RuntimeDefault profile blocks bpf() or perf_event_open().
+  seccompProfile: ""
+  # seLinuxOptions: e.g. {type: spc_t} on SELinux nodes that deny the BPF load.
+  seLinuxOptions: {}
+  hostPID: true
+  hostNetwork: true
+  # Scope capture. Empty => all namespaces. Excludes are applied by the agent.
+  # forward: what leaves the node for the hub. "tagged" (default) = only
+  # requests carrying one of tox.journeyHeaders, plus the calls a process makes
+  # within taggedWindow of serving one (so the hub can still attribute untagged
+  # downstream hops by timing); packet-flow export is off in this mode. "all" =
+  # every captured call, which is inter-AZ transfer for every request on every
+  # node when the hub sits in one AZ. Set "all" deliberately, per environment.
+  forward: tagged
+  taggedWindow: 10s
+  # keepHeaders: header names exempt from credential redaction, kept verbatim in
+  # the recording (and therefore in the hub and ClickHouse). Off by default. A
+  # replay needs a live credential; on a test cluster with forward=tagged, keeping
+  # Authorization for the journeys people deliberately tag is a fair trade.
+  keepHeaders: []
+  # captureNamespaces: csv or regex of namespaces to include (empty = all).
+  # podRegex: regex matched against pod names to include (empty = all).
+  captureNamespaces: []
+  podRegex: ""
+  # metricsAddr: serve Prometheus metrics (kernel drop counters, stream resets,
+  # queue/send counters) at <addr>/metrics, e.g. ":9464". Empty = disabled. Note the
+  # agent may run with hostNetwork, so pick a port that is free on the node.
+  metricsAddr: ""
+  # excludePaths: regex of request paths to DROP at the agent (health/probes/
+  # infra chatter). Anchor with ^ for prefix match. Empty => agent's built-in
+  # default (/metrics, /healthz, /livez, /readyz, /v1/traces, ...).
+  excludePaths: "^/ingest|^/queue|^/health|^/healthz|^/livez|^/readyz|^/metrics|^/v1/traces|^/v1/metrics|/actuator/health"
+  excludeNamespaces:
+    - kube-system
+    - kubetape
+  # Node targeting — pin to specific nodes (e.g. a Bottlerocket canary).
+  nodeSelector:
+    kubernetes.io/os: linux
+  tolerations:
+    - operator: Exists
+  # PriorityClass lets the DaemonSet preempt lower-priority pods so it can land
+  # one agent per node even when nodes are full (the Pending pods).
+  priorityClass:
+    create: true
+    name: kubetape-agent
+    value: 1000000000        # high, but below system-node-critical (2e9)
+  # Requests kept LOW so the agent fits on packed nodes; limit gives headroom
+  # for the informer caches + BPF userspace (128Mi was too low -> OOMKilled).
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 512Mi }
+  # Host paths for CO-RE / tracepoint attach.
+  hostPaths:
+    btf: /sys/kernel/btf
+    tracefs: /sys/kernel/debug
+    bpffs: /sys/fs/bpf
+
+# ---------------- ingress (AWS ALB) ----------------
+# Internal ALB fronting tox — replaces `kubectl port-forward` with a stable URL
+# and native WebSocket support (fixes the live-stream "reconnecting" churn).
+ingress:
+  enabled: false
+  className: alb
+  scheme: internal
+  groupName: kubetape
+  host: ""                 # e.g. kubetape.internal.example.com
+  certificateArn: ""       # ACM cert arn
+  subnets: ""              # comma-separated subnet ids (same as other internal ALBs)
+  idleTimeoutSeconds: 300  # > tox WS ping period (30s) so live stream isn't cut
+  extraAnnotations: {}
+
+rbac:
+  create: true
+serviceAccount:
+  create: true
+  name: ""
+
+# ---------------- clickhouse (optional persistence) ----------------
+# Single-node StatefulSet. When enabled, tox batches events into ClickHouse for
+# history + fast aggregate queries; the live WS/ring buffer is unaffected.
+clickhouse:
+  enabled: false
+  image: clickhouse/clickhouse-server:24.8
+  ttlDays: 7
+  auth:
+    database: kubetape
+    username: default
+    password: ""      # set to require auth; empty = no password (trial)
+  storage:
+    size: 20Gi
+    className: ""     # "" = cluster default StorageClass
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { memory: 4Gi }

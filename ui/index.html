@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kubetape</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside id="sidebar" aria-label="Navigation">
+  <a class="logo" href="#" aria-label="kubetape home">
+    <svg class="logo-mark" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+      <path d="M16 2.5 28 9v14L16 29.5 4 23V9z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+      <polyline points="7,17 11.5,17 13.5,12 16.5,22 18.5,17 25,17" fill="none" stroke="var(--live)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span class="logo-name">kubetape</span>
+  </a>
+  <nav id="tabs" role="tablist" aria-label="Views">
+    <button id="tab-live" class="nav active" role="tab" aria-selected="true" aria-controls="split" type="button">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8h3l2-5 3 10 2-5h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Live</span><small id="nav-live-n"></small>
+    </button>
+    <button id="tab-map" class="nav" role="tab" aria-selected="false" aria-controls="map-pane" type="button">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12.5" cy="3.5" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12.5" cy="12.5" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.3 7.2l5.4-2.9M5.3 8.8l5.4 2.9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      <span>Map</span>
+    </button>
+    <button id="tab-packets" class="nav" role="tab" aria-selected="false" aria-controls="packets-pane" type="button">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4" width="13" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 8h2M8.5 8h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      <span>Packets</span>
+    </button>
+    <button id="tab-journeys" class="nav" role="tab" aria-selected="false" aria-controls="journeys-pane" type="button">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12.5c3.5 0 3.5-9 7-9s3.5 6 5 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="2" cy="12.5" r="1.4" fill="currentColor"/><circle cx="14" cy="9.5" r="1.4" fill="currentColor"/></svg>
+      <span>Journeys</span><small id="nav-jr-n"></small>
+    </button>
+  </nav>
+  <div class="side-foot">
+    <div id="conn" class="conn connecting" title="Live stream status">
+      <span class="dot" aria-hidden="true"></span><span id="conn-label">connecting</span>
+    </div>
+    <div id="stats" class="stats" title="calls in memory / agent nodes / requests per second"></div>
+    <button id="theme-toggle" type="button" class="icon-btn" title="Toggle theme" aria-label="Toggle color theme">
+      <span id="theme-icon" aria-hidden="true">&#9681;</span>
+    </button>
+  </div>
+</aside>
+
+<div id="main">
+<header id="view-head">
+  <div class="view-title">
+    <h1 id="view-title">Live traffic</h1>
+    <p id="view-sub" class="view-sub">Every captured call as it happens. Click one for its request and response.</p>
+  </div>
+</header>
+<div id="live-controls">
+<div id="filterbar">
+  <div id="filter-wrap">
+    <input id="filter" type="text" autocomplete="off" spellcheck="false"
+           placeholder="filter &mdash; e.g. method:POST status:500 path:/order ns:shop src:frontend dst:payments"
+           aria-label="Filter captured calls">
+    <button id="filter-clear" type="button" class="icon-btn" title="Clear filter" aria-label="Clear filter" hidden>&times;</button>
+  </div>
+  <div id="filter-chips" aria-label="Active filters"></div>
+  <button id="pause" type="button" aria-pressed="false" title="Pause live stream">
+    <span class="pause-icon" aria-hidden="true"></span><span id="pause-label">Pause</span>
+  </button>
+  <span id="buffered" class="buffered" hidden>+<span id="buffered-n">0</span> buffered</span>
+</div>
+
+<div id="histbar" aria-label="History / time-range query">
+  <span class="hist-lbl">history</span>
+  <input id="hist-src" class="hist-in" type="text" autocomplete="off" spellcheck="false"
+         placeholder="src service/ip" aria-label="Filter history by source service or IP">
+  <input id="hist-dst" class="hist-in" type="text" autocomplete="off" spellcheck="false"
+         placeholder="dst service/ip" aria-label="Filter history by destination service or IP">
+  <select id="hist-range" class="hist-sel" aria-label="Time range">
+    <option value="">live ring (last 500)</option>
+    <option value="15m">last 15m</option>
+    <option value="1h">last 1h</option>
+    <option value="24h">last 24h</option>
+    <option value="7d">last 7d</option>
+    <option value="range">date range&hellip;</option>
+  </select>
+  <span id="hist-daterange" class="hist-daterange" hidden>
+    <label class="hist-dt"><span>from</span>
+      <input id="hist-from" class="hist-in hist-dt-in" type="datetime-local" aria-label="Start date and time"></label>
+    <label class="hist-dt"><span>to</span>
+      <input id="hist-to" class="hist-in hist-dt-in" type="datetime-local" aria-label="End date and time"></label>
+  </span>
+  <button id="hist-apply" class="hist-btn" type="button">Query</button>
+  <button id="hist-live" class="hist-btn" type="button" hidden>&#8592; Back to live</button>
+  <span id="hist-source" class="hist-source" hidden></span>
+</div>
+
+<div id="ch-banner" role="status" hidden>ClickHouse not connected &mdash; only live data (last 500) is queryable.</div>
+</div>
+
+<main id="split">
+  <section id="list-pane" aria-label="Captured API calls">
+    <div class="list-head" aria-hidden="true">
+      <span class="c-proto">proto</span>
+      <span class="c-method">method</span>
+      <span class="c-path">path</span>
+      <span class="c-status">status</span>
+      <span class="c-flow">src &rarr; dst</span>
+      <span class="c-dur">ms</span>
+      <span class="c-time">time</span>
+    </div>
+    <div id="rows" role="listbox" aria-label="Captured calls" tabindex="0"></div>
+    <div id="empty" class="empty">
+      <p>Waiting for traffic&hellip;</p>
+      <p class="hint">Captured HTTP calls will stream in here.</p>
+    </div>
+  </section>
+
+  <section id="detail-pane" aria-label="Call detail">
+    <div id="detail-empty" class="empty">
+      <p>Select a call</p>
+      <p class="hint">Request and response details will show here.</p>
+    </div>
+    <div id="detail" hidden>
+      <div id="detail-title"></div>
+      <div id="detail-meta"></div>
+      <div id="detail-tabs" role="tablist" aria-label="Detail sections">
+        <button class="dtab active" data-tab="overview" role="tab" aria-selected="true" type="button">Overview</button>
+        <button class="dtab" data-tab="request" role="tab" aria-selected="false" type="button">Request</button>
+        <button class="dtab" data-tab="response" role="tab" aria-selected="false" type="button">Response</button>
+        <button class="dtab" data-tab="network" role="tab" aria-selected="false" type="button">Network</button>
+      </div>
+      <div class="dtab-panel" id="panel-overview" role="tabpanel"></div>
+      <div class="dtab-panel" id="panel-request" role="tabpanel" hidden></div>
+      <div class="dtab-panel" id="panel-response" role="tabpanel" hidden></div>
+      <div class="dtab-panel" id="panel-network" role="tabpanel" hidden></div>
+    </div>
+  </section>
+</main>
+
+<section id="map-pane" aria-label="Service map" hidden>
+  <div id="map-toolbar">
+    <label for="map-focus">Focus service</label>
+    <select id="map-focus" aria-label="Focus on a service">
+      <option value="">All services</option>
+    </select>
+    <button id="map-focus-clear" type="button" hidden>Clear</button>
+  </div>
+  <div id="map-scroll">
+    <svg id="map-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Service call graph"></svg>
+    <div id="map-tip" role="tooltip" hidden></div>
+  </div>
+  <div id="map-legend" aria-hidden="true">
+    <span class="lg-title">error ratio</span>
+    <span class="lg-item"><span class="lg-dot lg-ok"></span>healthy</span>
+    <span class="lg-item"><span class="lg-dot lg-warn"></span>&gt;0%</span>
+    <span class="lg-item"><span class="lg-dot lg-bad"></span>&ge;20%</span>
+    <span class="lg-sep">|</span>
+    <span class="lg-title">edge width</span>
+    <span class="lg-item">= call volume</span>
+    <span class="lg-hint">hover to focus &middot; drag nodes &middot; click an edge to filter</span>
+  </div>
+  <div id="map-empty" class="empty">
+    <p>No topology yet</p>
+    <p class="hint">Service-to-service calls will appear here as traffic is captured.</p>
+  </div>
+</section>
+
+<section id="packets-pane" aria-label="TCP connection flows" hidden>
+  <section id="flow-list-pane" aria-label="Connection flows">
+    <div id="flow-filterbar">
+      <input id="flow-filter" type="text" autocomplete="off" spellcheck="false"
+             placeholder="filter flows &mdash; service, ip or state (e.g. orders, CLOSED, 10.42)"
+             aria-label="Filter connection flows">
+      <button id="flow-filter-clear" type="button" class="icon-btn" title="Clear" aria-label="Clear flow filter" hidden>&times;</button>
+    </div>
+    <div class="list-head pk-head" aria-hidden="true">
+      <span class="pk-c-flow">src &rarr; dst</span>
+      <span class="pk-c-state">state</span>
+      <span class="pk-c-rtt">rtt</span>
+      <span class="pk-c-pkts">pkts</span>
+      <span class="pk-c-bytes">bytes c2s / s2c</span>
+    </div>
+    <div id="flow-rows" role="listbox" aria-label="Connection flows" tabindex="0"></div>
+    <div id="flow-empty" class="empty">
+      <p>No connection flows yet</p>
+      <p class="hint">Packet capture may be disabled &mdash; set KUBETAPE_PACKET_IFACE on the agent.</p>
+    </div>
+  </section>
+
+  <section id="flow-detail-pane" aria-label="Connection flow detail">
+    <div id="flow-detail-empty" class="empty">
+      <p>Select a connection</p>
+      <p class="hint">The TCP handshake / OSI L4 timeline will show here.</p>
+    </div>
+    <div id="flow-detail" hidden>
+      <div id="flow-detail-title"></div>
+      <div id="flow-detail-meta"></div>
+      <div id="flow-rtt-cards"></div>
+      <div class="subhead pk-tl-head">Handshake / OSI L4 timeline</div>
+      <div id="flow-timeline-scroll">
+        <svg id="flow-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="TCP handshake sequence diagram"></svg>
+      </div>
+    </div>
+  </section>
+</section>
+
+<section id="journeys-pane" aria-label="Journeys correlated by header" hidden>
+  <section id="jr-list-pane" aria-label="Journeys">
+    <div id="jr-filterbar">
+      <input id="jr-filter" type="text" autocomplete="off" spellcheck="false"
+             placeholder="filter by id or service" aria-label="Filter journeys">
+      <select id="jr-range" class="hist-sel" aria-label="Journey time range">
+        <option value="">live (in memory)</option>
+        <option value="1h">last 1h</option>
+        <option value="24h">last 24h</option>
+        <option value="7d">last 7d</option>
+      </select>
+      <span id="jr-header" class="jr-header" title="Journey header(s) the hub correlates on"></span>
+    </div>
+    <div class="list-head jr-head" aria-hidden="true">
+      <span class="jr-c-id">journey id</span>
+      <span class="jr-c-steps">steps</span>
+      <span class="jr-c-chain">services</span>
+      <span class="jr-c-span">span ms</span>
+      <span class="jr-c-time">last</span>
+    </div>
+    <div id="jr-rows" role="listbox" aria-label="Journeys" tabindex="0"></div>
+    <div id="jr-empty" class="empty">
+      <p>No journeys yet</p>
+      <p class="hint">Send requests with the journey header (default <code>X-Test-Id: &lt;anything&gt;</code>). Every hop carrying that value, on any service, lands here as one journey.</p>
+    </div>
+  </section>
+
+  <section id="jr-detail-pane" aria-label="Journey detail">
+    <div id="jr-detail-empty" class="empty">
+      <p>Select a journey</p>
+      <p class="hint">The ordered hops, a timing waterfall, and each call's request and response will show here.</p>
+    </div>
+    <div id="jr-detail" hidden>
+      <div id="jr-detail-head">
+        <div>
+          <div id="jr-detail-title"></div>
+          <div id="jr-detail-meta"></div>
+        </div>
+        <div id="jr-export" class="jr-export" aria-label="Export journey">
+          <button id="jr-replay-toggle" class="hist-btn jr-replay-btn" type="button" aria-expanded="false">&#9654; Replay</button>
+          <a id="jr-exp-json" class="hist-btn" download title="Download the journey as JSON">JSON</a>
+        </div>
+      </div>
+      <div id="jr-replay" class="jr-replay" hidden>
+        <div class="jr-replay-form">
+          <label class="jr-replay-target">Target
+            <input id="jr-replay-target" type="url" spellcheck="false" autocomplete="off">
+            <small id="jr-replay-target-hint"></small>
+          </label>
+          <label class="jr-replay-hdrs">Header overrides
+            <input id="jr-replay-headers" type="text" placeholder="only if a recorded credential was redacted, e.g. Authorization: Bearer …" spellcheck="false" autocomplete="off">
+            <small>Semicolon-separated. Recorded headers are re-sent as they were.</small>
+          </label>
+          <label class="jr-replay-scope">Steps
+            <select id="jr-replay-scope"><option value="" selected>client-driven only</option><option value="all">every hop</option></select>
+          </label>
+          <button id="jr-replay-run" class="hist-btn jr-replay-go" type="button">Run replay</button>
+        </div>
+        <p class="jr-replay-note">Replays hit the target for real: writes happen. Each run is tagged so it also records as its own journey.</p>
+        <div id="jr-replay-runs" class="jr-replay-runs"></div>
+        <div id="jr-replay-result" class="jr-replay-result" hidden></div>
+      </div>
+      <div id="jr-chain" class="jr-chain" aria-label="Service chain"></div>
+      <div class="subhead">Steps</div>
+      <div id="jr-steps" role="listbox" aria-label="Journey steps" tabindex="0"></div>
+      <div id="jr-step-detail" hidden>
+        <div id="jr-step-title"></div>
+        <div id="jr-step-tabs" role="tablist" aria-label="Step sections">
+          <button class="dtab active" data-tab="overview" role="tab" aria-selected="true" type="button">Overview</button>
+          <button class="dtab" data-tab="request" role="tab" aria-selected="false" type="button">Request</button>
+          <button class="dtab" data-tab="response" role="tab" aria-selected="false" type="button">Response</button>
+        </div>
+        <div class="dtab-panel" id="jr-panel-overview" role="tabpanel"></div>
+        <div class="dtab-panel" id="jr-panel-request" role="tabpanel" hidden></div>
+        <div class="dtab-panel" id="jr-panel-response" role="tabpanel" hidden></div>
+      </div>
+    </div>
+  </section>
+</section>
+
+</div>
+
+<div id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>

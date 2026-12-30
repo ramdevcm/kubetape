@@ -1,0 +1,40 @@
+# kubetape hub — multi-stage build, static Go binary, serves the UI.
+#
+# Build from the REPO ROOT so both tox/ and ui/ are in context:
+#   docker build -f deploy/Dockerfile.tox -t kubetape/tox:dev .
+
+# ---------- build stage ----------
+# Build on the native BUILD arch and cross-compile to TARGET arch. This avoids
+# running the amd64 Go toolchain under QEMU emulation (which segfaults); Go
+# cross-compiles cleanly with GOARCH, so the builder stays native and fast.
+FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS build
+ARG TARGETARCH
+
+WORKDIR /src
+
+# Cache module downloads (runs on native build arch).
+COPY tox/go.mod tox/go.su[m] ./tox/
+RUN --mount=type=cache,target=/go/pkg/mod \
+    cd tox && go mod download
+
+COPY tox/ ./tox/
+# UI is served by tox at "/" from the directory named by KUBETAPE_UI_DIR.
+COPY ui/ /srv/ui/
+
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    cd tox && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/kubetape-tox .
+
+# ---------- runtime stage ----------
+FROM gcr.io/distroless/static-debian12:nonroot
+
+COPY --from=build /out/kubetape-tox /kubetape-tox
+COPY --from=build /srv/ui /srv/ui
+
+ENV KUBETAPE_ADDR=:8080 \
+    KUBETAPE_UI_DIR=/srv/ui
+
+EXPOSE 8080
+USER nonroot:nonroot
+ENTRYPOINT ["/kubetape-tox"]

@@ -1,0 +1,28 @@
+name: Bug report
+description: Something is broken
+labels: [bug]
+body:
+  - type: markdown
+    attributes: {value: "Security issue? Do not file it here, see SECURITY.md."}
+  - type: dropdown
+    id: component
+    attributes: {label: Component, options: [agent, tox, ui, helm chart, other]}
+    validations: {required: true}
+  - type: input
+    id: version
+    attributes: {label: kubetape version / image tag}
+    validations: {required: true}
+  - type: input
+    id: env
+    attributes: {label: "Kubernetes version, distro, node kernel (uname -r), CPU arch"}
+    validations: {required: true}
+  - type: textarea
+    id: what
+    attributes: {label: What happened, and what did you expect}
+    validations: {required: true}
+  - type: textarea
+    id: repro
+    attributes: {label: Steps to reproduce}
+  - type: textarea
+    id: logs
+    attributes: {label: Logs (redact secrets and hostnames), render: shell}

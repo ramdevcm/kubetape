@@ -1,0 +1,7 @@
+# Single maintainer for now. Switch to a team (e.g. @<org>/maintainers) after moving to an organization.
+*                @ramdevcm
+/agent/          @ramdevcm
+/tox/            @ramdevcm
+/ui/             @ramdevcm
+/deploy/         @ramdevcm
+/.github/        @ramdevcm
