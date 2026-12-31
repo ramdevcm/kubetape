@@ -50,7 +50,7 @@ func check(path string) error {
 		return fmt.Errorf("parse: %w", err)
 	}
 	coll, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{
-		Programs: ebpf.ProgramOptions{LogLevel: ebpf.LogLevelBranch, LogSizeStart: 1 << 24},
+		Programs: ebpf.ProgramOptions{LogLevel: ebpf.LogLevelBranch, LogSize: 1 << 24},
 	})
 	if err != nil {
 		var ve *ebpf.VerifierError
