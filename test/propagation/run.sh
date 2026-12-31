@@ -28,9 +28,43 @@ send() { # ns id [extra curl args]  -- one request through the chain
   local ns=$1 id=$2; shift 2
   kubectl -n "$ns" exec client -- curl -s -o /dev/null -X POST -H "X-App-Req: $id" "$@" http://svc-a:8080/work
 }
+ann() { # title, text on stdin -> one public annotation (no login needed to read it)
+  local t; t=$(cat | head -c 3500 | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+  echo "::error title=$1::$t"
+}
+cluster_diag() { # title
+  {
+    kubectl -n kubetape get pods -o wide 2>&1 | tail -6
+    echo "--- agent log (tail)"; kubectl -n kubetape logs ds/kubetape-agent --tail=25 2>&1
+    echo "--- hub log (tail)";   kubectl -n kubetape logs deploy/kubetape-tox --tail=12 2>&1
+  } | ann "$1: cluster"
+}
 run() { # label, command...
   echo; echo "=== $1"; shift
   "$@" || { echo "::error::case failed: $*"; rc=1; }
+}
+# try_case LABEL CASE NS [extra curl args]: send one fresh tagged request and check it. A request
+# sent right after a rollout can race the agent, so retry with a NEW id (never the same id twice,
+# that would add steps). Only the last attempt prints full diagnostics.
+try_case() {
+  local label=$1 kind=$2 ns=$3 id n
+  echo; echo "=== $label"
+  for n in 1 2 3; do
+    id=$ns-$RANDOM$RANDOM
+    send "$ns" "$id" -H "X-Test-Id: $id" || true
+    if NO_DIAG=$([ $n -lt 3 ] && echo 1 || echo 0) WAIT_SECS=$([ $n -lt 3 ] && echo 25 || echo 45) \
+       EXPECT="${EXPECT_THREAD:-pass}" python3 "$HERE/check.py" "$kind" "$id"; then
+      [ $n -gt 1 ] && echo "::warning title=$label::passed only on attempt $n (first request raced the agent)"
+      return 0
+    fi
+  done
+  cluster_diag "$label"
+  rc=1
+}
+warm() { # ns...: untagged traffic so connections and pod lookups exist before the tagged request
+  for ns in "$@"; do
+    for _ in 1 2 3; do send "$ns" "warm-$RANDOM" || true; done
+  done
 }
 
 case "${1:-}" in
@@ -41,20 +75,12 @@ core)
   deploy go-conc "$GO_IMG"   false 400 false
   deploy java-drop "$JAVA_IMG" false 0 false
   for ns in go-fwd go-drop go-conc java-drop; do ready $ns; done
-  sleep 5   # agent attaches to new pods' sockets lazily; let the first connections settle
+  warm go-fwd go-drop java-drop go-conc
+  sleep 10
 
-  id=go-fwd-$RANDOM$RANDOM
-  send go-fwd "$id" -H "X-Test-Id: $id"
-  run "1. Go, header forwarded" python3 "$HERE/check.py" header "$id"
-
-  id=go-drop-$RANDOM$RANDOM
-  send go-drop "$id" -H "X-Test-Id: $id"
-  run "2. Go, header dropped at svc-b" python3 "$HERE/check.py" containment "$id"
-
-  id=java-drop-$RANDOM$RANDOM
-  send java-drop "$id" -H "X-Test-Id: $id"
-  run "3. Java blocking server, header dropped (exact attribution by thread id)" \
-    env EXPECT="${EXPECT_THREAD:-pass}" python3 "$HERE/check.py" thread "$id"
+  try_case "1. Go, header forwarded"                       header      go-fwd
+  try_case "2. Go, header dropped at svc-b"                containment go-drop
+  try_case "3. Java blocking server, header dropped"       thread      java-drop
 
   ids=(); for i in $(seq 1 20); do ids+=("conc-$i-$RANDOM"); done
   # all 20 in flight at once from inside one pod
@@ -63,6 +89,7 @@ core)
       curl -s -o /dev/null -X POST -H "X-App-Req: $id" -H "X-Test-Id: $id" http://svc-a:8080/work &
     done; wait'
   run "5. 20 concurrent tagged requests, svc-b drops the header" python3 "$HERE/check.py" concurrency x "${ids[@]}"
+  [ $rc -ne 0 ] && cluster_diag "core run"
   ;;
 otel)
   hub
@@ -72,11 +99,13 @@ otel)
   ready java-otel
   # the injected pods must carry the agent, or the case proves nothing
   kubectl -n java-otel get pod -l app=svc-b -o jsonpath='{.items[0].spec.initContainers[*].name}' | grep -q opentelemetry-auto-instrumentation
-  sleep 5
+  warm java-otel
+  sleep 10
   tid=$(openssl rand -hex 16)
   send java-otel "otel-$tid" -H "traceparent: 00-$tid-$(openssl rand -hex 8)-01"
   run "4. OpenTelemetry Operator + Java agent, journeyHeaders=traceparent, svc-b drops X-Test-Id" \
     python3 "$HERE/check.py" otel "$tid"
+  [ $rc -ne 0 ] && cluster_diag "otel run"
   ;;
 *) echo "usage: $0 core|otel" >&2; exit 2 ;;
 esac

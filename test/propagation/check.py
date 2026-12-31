@@ -11,6 +11,48 @@ import json, os, sys, time, urllib.request, urllib.error
 HUB = os.environ.get("HUB", "http://localhost:8080")
 
 
+def ann(title, text, level="error"):
+    """Emit a GitHub annotation: public without a login, so the run explains itself."""
+    text = text[:3500].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::{level} title={title}::{text}")
+
+
+def fetch(path):
+    try:
+        with urllib.request.urlopen(f"{HUB}{path}", timeout=10) as r:
+            return json.load(r)
+    except Exception as e:  # noqa: BLE001
+        return {"_error": str(e)}
+
+
+def short(ev, n=0):
+    ev = ev or {}
+    rq, rs = ev.get("request") or {}, ev.get("response") or {}
+    h = {k.lower(): v for k, v in (rq.get("headers") or {}).items()}
+    s, d = ev.get("src") or {}, ev.get("dst") or {}
+    return (f"{s.get('namespace','?')}/{s.get('pod') or s.get('ip') or '?'} > "
+            f"{d.get('namespace','?')}/{d.get('pod') or d.get('ip') or '?'} "
+            f"{rq.get('method')} {rq.get('path')} {rs.get('status')} "
+            f"jh={h.get('x-test-id') or h.get('traceparent','')[:36] or '-'} app={h.get('x-app-req','-')}")
+
+
+def diagnostics(title):
+    """Hub-side view: stats, journey list, last captured entries."""
+    st = fetch("/api/stats")
+    jl = fetch("/api/journeys")
+    en = fetch("/api/entries")
+    lines = [f"stats={json.dumps(st)}", f"journey_headers={jl.get('headers')}"]
+    js = jl.get("journeys") or []
+    lines.append(f"journeys={len(js)}")
+    for j in js[:15]:
+        lines.append(f"  {j.get('id')} steps={j.get('steps')} services={j.get('services')}")
+    ents = en if isinstance(en, list) else en.get("entries", []) if isinstance(en, dict) else []
+    lines.append(f"entries={len(ents)} (newest 25)")
+    for e in ents[:25]:
+        lines.append("  " + short(e))
+    ann(f"{title}: hub state", "\n".join(lines))
+
+
 def get(jid):
     try:
         with urllib.request.urlopen(f"{HUB}/api/journeys/{jid}", timeout=10) as r:
@@ -19,8 +61,9 @@ def get(jid):
         return None
 
 
-def wait(jid, want_steps, secs=60):
+def wait(jid, want_steps, secs=None):
     """Poll until the journey has at least want_steps steps, or time runs out."""
+    secs = secs or int(os.environ.get("WAIT_SECS", "60"))
     end, last = time.time() + secs, None
     while time.time() < end:
         last = get(jid) or last
@@ -53,11 +96,24 @@ def attrs(j):
 
 def fail(msg, j):
     print("FAIL:", msg)
-    print(json.dumps(j, indent=1)[:6000] if j else "(journey not found)")
+    if j:
+        lines = [msg, f"attribution={attrs(j)} tagged={j.get('tagged')} contained={j.get('contained')} "
+                 f"unattributed={j.get('unattributed')} steps={len(j.get('steps') or [])}"]
+        for st in j.get("steps") or []:
+            lines.append(f"  #{st.get('seq')} [{st.get('attribution')}] {short(st.get('event'))}")
+        ann(f"{sys.argv[1]} {sys.argv[2]}", "\n".join(lines))
+        print(json.dumps(j, indent=1)[:4000])
+    else:
+        ann(f"{sys.argv[1]} {sys.argv[2]}", msg + " (journey not found on the hub)")
+    if os.environ.get("NO_DIAG") != "1":
+        diagnostics(f"{sys.argv[1]} {sys.argv[2]}")
     sys.exit(1)
 
 
 def main():
+    if sys.argv[1] == "diag":
+        diagnostics(sys.argv[2])
+        return
     case, jid, reqs = sys.argv[1], sys.argv[2], sys.argv[3:]
     if case == "concurrency":
         return concurrency(reqs)
@@ -100,7 +156,7 @@ def concurrency(reqs):
     for r in reqs:
         j = wait(r, 2, secs=60)
         if not j:
-            print("FAIL: journey", r, "never appeared"); sys.exit(1)
+            fail(f"journey {r} never appeared", None)
         unattr += j.get("unattributed") or 0
         for s in j["steps"]:
             owner = app_req(s)
@@ -118,6 +174,8 @@ def concurrency(reqs):
         print(f"FAIL: {len(wrong)} step(s) attributed to the WRONG journey (journey, real request, caller, service, how):")
         for w in wrong[:20]:
             print("  ", w)
+        ann("concurrency", f"{len(wrong)} step(s) in the wrong journey\n" + "\n".join(str(w) for w in wrong[:10]))
+        diagnostics("concurrency")
         sys.exit(1)
     print("PASS: no cross-journey attribution")
 
