@@ -26,7 +26,7 @@ func pkt(ts uint64, fromClient bool, flags uint8, payload uint32) PacketEvent {
 func TestHandshakeStateMachine(t *testing.T) {
 	tr := NewTracker()
 
-	tr.Observe(pkt(100, true, FlagSYN, 0))           // client SYN
+	tr.Observe(pkt(100, true, FlagSYN, 0))               // client SYN
 	c := tr.Observe(pkt(150, false, FlagSYN|FlagACK, 0)) // server SYN,ACK
 	if c.State != StateSynAckReceived {
 		t.Fatalf("after SYN,ACK state=%s", c.State)
@@ -55,7 +55,7 @@ func TestDataAndGracefulTeardown(t *testing.T) {
 	tr.Observe(pkt(2, false, FlagSYN|FlagACK, 0))
 	tr.Observe(pkt(3, true, FlagACK, 0))
 
-	tr.Observe(pkt(10, true, FlagPSH|FlagACK, 200))  // request
+	tr.Observe(pkt(10, true, FlagPSH|FlagACK, 200))       // request
 	c := tr.Observe(pkt(20, false, FlagPSH|FlagACK, 900)) // response
 	if c.State != StateEstablished {
 		t.Fatalf("state during data = %s", c.State)

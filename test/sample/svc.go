@@ -1,17 +1,17 @@
 // A tiny generic HTTP service used to build a call-chain for kubetape
 // integration testing. Behaviour is env-driven so one image serves every role:
 //
-//   SVC_NAME   — label used in responses/logs (e.g. "frontend")
-//   SVC_PORT   — listen port (default 8080)
-//   SVC_NEXT   — optional comma-separated URLs to call on each inbound request
-//                (e.g. "http://orders:8080/work"). The service forwards a JSON
-//                body downstream and aggregates the replies — producing nested
-//                plaintext HTTP/1.1 request/response pairs for the agent to see.
-//   FORWARD_HEADER — "false" stops the service copying the journey headers
-//                (X-Correlation-Id, X-Test-Id) to its downstream calls, to model
-//                a service that drops them. Default "true".
-//   DELAY_MS   — sleep this long after the downstream calls, before replying
-//                (keeps the inbound request open so concurrent requests overlap).
+//	SVC_NAME   — label used in responses/logs (e.g. "frontend")
+//	SVC_PORT   — listen port (default 8080)
+//	SVC_NEXT   — optional comma-separated URLs to call on each inbound request
+//	             (e.g. "http://orders:8080/work"). The service forwards a JSON
+//	             body downstream and aggregates the replies — producing nested
+//	             plaintext HTTP/1.1 request/response pairs for the agent to see.
+//	FORWARD_HEADER — "false" stops the service copying the journey headers
+//	             (X-Correlation-Id, X-Test-Id) to its downstream calls, to model
+//	             a service that drops them. Default "true".
+//	DELAY_MS   — sleep this long after the downstream calls, before replying
+//	             (keeps the inbound request open so concurrent requests overlap).
 //
 // X-App-Req is the test's own request identity: it is ALWAYS forwarded, even
 // when FORWARD_HEADER=false, so a check can tell which request a captured hop

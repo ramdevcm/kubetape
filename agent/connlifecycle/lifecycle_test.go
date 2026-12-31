@@ -89,7 +89,10 @@ func TestDecodeRawEventRoundTrip(t *testing.T) {
 // little-endian writers for the test (mirror decode.go's readers)
 func putU16(b []byte, v uint16) { b[0] = byte(v); b[1] = byte(v >> 8) }
 func putU32(b []byte, v uint32) {
-	b[0] = byte(v); b[1] = byte(v >> 8); b[2] = byte(v >> 16); b[3] = byte(v >> 24)
+	b[0] = byte(v)
+	b[1] = byte(v >> 8)
+	b[2] = byte(v >> 16)
+	b[3] = byte(v >> 24)
 }
 func putU64(b []byte, v uint64) {
 	for i := 0; i < 8; i++ {

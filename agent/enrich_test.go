@@ -6,9 +6,9 @@ import "testing"
 
 func TestEnrichDst(t *testing.T) {
 	cases := []struct {
-		host, srcNs           string
-		wantPod, wantNs, wIP  string
-		wantPort              int
+		host, srcNs          string
+		wantPod, wantNs, wIP string
+		wantPort             int
 	}{
 		{"orders.shop.svc.cluster.local:8080", "", "orders", "shop", "", 8080},
 		{"orders.shop:8080", "", "orders", "shop", "", 8080},

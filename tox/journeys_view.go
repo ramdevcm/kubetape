@@ -38,7 +38,7 @@ type JourneyDetail struct {
 	ReplayTarget string        `json:"replayTarget,omitempty"`
 	Tagged       int           `json:"tagged"`
 	Contained    int           `json:"contained"`
-	Threaded     int           `json:"threaded"` // untagged calls linked exactly by kernel thread id
+	Threaded     int           `json:"threaded"`     // untagged calls linked exactly by kernel thread id
 	Unattributed int           `json:"unattributed"` // untagged calls that overlapped >1 step
 	Steps        []JourneyStep `json:"steps"`
 }

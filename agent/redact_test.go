@@ -6,14 +6,14 @@ import "testing"
 
 func TestFlattenHeaderRedaction(t *testing.T) {
 	in := map[string][]string{
-		"Authorization":   {"Bearer sk-abc123"},
-		"X-Access-Token":  {"eyJhbGci..."},
-		"Cookie":          {"session=xyz"},
-		"X-Api-Key":       {"secret-key"},
-		"X-Signature":     {"deadbeef"},
-		"Content-Type":    {"application/json"},
-		"Host":            {"svc"},
-		"X-Request-Id":    {"req-1"},
+		"Authorization":  {"Bearer sk-abc123"},
+		"X-Access-Token": {"eyJhbGci..."},
+		"Cookie":         {"session=xyz"},
+		"X-Api-Key":      {"secret-key"},
+		"X-Signature":    {"deadbeef"},
+		"Content-Type":   {"application/json"},
+		"Host":           {"svc"},
+		"X-Request-Id":   {"req-1"},
 	}
 	got := flattenHeader(in)
 	redacted := []string{"Authorization", "X-Access-Token", "Cookie", "X-Api-Key", "X-Signature"}

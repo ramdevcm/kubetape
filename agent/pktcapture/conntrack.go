@@ -26,13 +26,13 @@ import (
 type ConnState int
 
 const (
-	StateNew           ConnState = iota // nothing seen yet
-	StateSynSent                        // client SYN observed
-	StateSynAckReceived                 // server SYN,ACK observed
-	StateEstablished                    // handshake completed (final ACK)
-	StateClosing                        // a FIN observed, not yet fully closed
-	StateClosed                         // both FINs observed
-	StateReset                          // RST observed (abortive)
+	StateNew            ConnState = iota // nothing seen yet
+	StateSynSent                         // client SYN observed
+	StateSynAckReceived                  // server SYN,ACK observed
+	StateEstablished                     // handshake completed (final ACK)
+	StateClosing                         // a FIN observed, not yet fully closed
+	StateClosed                          // both FINs observed
+	StateReset                           // RST observed (abortive)
 )
 
 func (s ConnState) String() string {
@@ -102,8 +102,8 @@ type Conn struct {
 	FinTS    uint64 `json:"finTs"`    // first FIN
 	RstTS    uint64 `json:"rstTs"`    // RST if any
 
-	Packets      int `json:"packets"`
-	FinCount     int `json:"finCount"`
+	Packets       int    `json:"packets"`
+	FinCount      int    `json:"finCount"`
 	BytesCliToSrv uint32 `json:"bytesClientToServer"`
 	BytesSrvToCli uint32 `json:"bytesServerToClient"`
 

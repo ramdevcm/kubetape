@@ -15,19 +15,19 @@ import (
 // ConnEvent is the emitted per-connection summary (JSON-serialisable, mirrors
 // the wire-event style used elsewhere in kubetape).
 type ConnEvent struct {
-	SrcIP        string  `json:"srcIp"`
-	SrcPort      int     `json:"srcPort"`
-	DstIP        string  `json:"dstIp"`
-	DstPort      int     `json:"dstPort"`
-	PID          uint32  `json:"pid"`
-	OpenedAt     string  `json:"openedAt"`               // RFC3339Nano, first observed transition
-	EstablishedAt string `json:"establishedAt,omitempty"`
-	ClosedAt     string  `json:"closedAt,omitempty"`
-	HandshakeMs  float64 `json:"handshakeMs,omitempty"`  // established - open (active open only)
-	DurationMs   float64 `json:"durationMs,omitempty"`   // closed - established (or - open)
-	CloseReason  string  `json:"closeReason,omitempty"`  // "fin" | "reset" | "timeout" | ""
-	FinalState   string  `json:"finalState"`
-	Active       bool    `json:"active"`                 // true = active open (we sent SYN), false = passive/accept
+	SrcIP         string  `json:"srcIp"`
+	SrcPort       int     `json:"srcPort"`
+	DstIP         string  `json:"dstIp"`
+	DstPort       int     `json:"dstPort"`
+	PID           uint32  `json:"pid"`
+	OpenedAt      string  `json:"openedAt"` // RFC3339Nano, first observed transition
+	EstablishedAt string  `json:"establishedAt,omitempty"`
+	ClosedAt      string  `json:"closedAt,omitempty"`
+	HandshakeMs   float64 `json:"handshakeMs,omitempty"` // established - open (active open only)
+	DurationMs    float64 `json:"durationMs,omitempty"`  // closed - established (or - open)
+	CloseReason   string  `json:"closeReason,omitempty"` // "fin" | "reset" | "timeout" | ""
+	FinalState    string  `json:"finalState"`
+	Active        bool    `json:"active"` // true = active open (we sent SYN), false = passive/accept
 }
 
 // tuple keys a connection. Direction-agnostic within a single socket's lifetime
