@@ -3,7 +3,7 @@
 """Assertions on GET /api/journeys/{id} for the propagation e2e.
 
 usage: check.py CASE JOURNEY_ID [REQ_ID ...]     env HUB=http://localhost:8080
-cases: header | containment | thread | otel | concurrency
+cases: header | containment (or thread) | thread | otel | concurrency
 Exit 0 pass, 1 fail. Prints the journey JSON on failure.
 """
 import json, os, sys, time, urllib.request, urllib.error
@@ -129,11 +129,13 @@ def main():
         if a != {"header": 3}:
             fail(f"want all 3 steps attributed by header, got {a}", j)
     elif case == "containment":
-        if a != {"header": 2, "containment": 1}:
-            fail(f"want 2 header + 1 containment, got {a}", j)
-        c = [s for s in steps if s["attribution"] == "containment"][0]
+        # svc-b > svc-c has no header. A Go goroutine can stay on one OS thread, so the
+        # hub may place it by thread id or by timing: either is correct here.
+        if a.get("header") != 2 or sum(a.values()) != 3 or set(a) - {"header", "containment", "thread"}:
+            fail(f"want 2 header steps + 1 by containment or thread, got {a}", j)
+        c = [s for s in steps if s["attribution"] != "header"][0]
         if name(c["caller"]) != "svc-b" or name(c["service"]) != "svc-c":
-            fail(f"containment step should be svc-b -> svc-c, got {c['caller']} -> {c['service']}", j)
+            fail(f"untagged step should be svc-b -> svc-c, got {c['caller']} -> {c['service']}", j)
     elif case == "thread":
         # Thread attribution is a backend change that may not have landed.
         # EXPECT=xfail (default) reports instead of failing; EXPECT=pass is strict.

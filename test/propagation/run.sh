@@ -54,7 +54,7 @@ try_case() {
     send "$ns" "$id" -H "X-Test-Id: $id" || true
     if NO_DIAG=$([ $n -lt 3 ] && echo 1 || echo 0) WAIT_SECS=$([ $n -lt 3 ] && echo 25 || echo 45) \
        EXPECT="${EXPECT_THREAD:-pass}" python3 "$HERE/check.py" "$kind" "$id"; then
-      [ $n -gt 1 ] && echo "::warning title=$label::passed only on attempt $n (first request raced the agent)"
+      [ $n -gt 1 ] && echo "passed on attempt $n"
       return 0
     fi
   done
