@@ -7,7 +7,7 @@ import (
 
 func newTestPolicy(taggedOnly bool) (*forwardPolicy, *time.Time) {
 	now := time.Date(2026, 9, 8, 9, 0, 0, 0, time.UTC)
-	p := &forwardPolicy{taggedOnly: taggedOnly, names: parseHeaderSpecs("X-Kubetape-Req-Id, x-request-id=KTX-"), window: 10 * time.Second, windows: map[uint32]time.Time{}}
+	p := &forwardPolicy{taggedOnly: taggedOnly, names: parseHeaderSpecs("X-Kubetape-Req-Id, x-request-id=KTX-"), window: 10 * time.Second, windows: map[uint32]time.Time{}, runtime: func(uint32) (bool, bool) { return false, true }}
 	p.now = func() time.Time { return now }
 	return p, &now
 }

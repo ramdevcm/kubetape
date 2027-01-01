@@ -49,10 +49,11 @@ workload across ALL journeys, not just this one; if another journey's request co
 the call it is counted as unattributed, never guessed, and a call that only another journey's window
 fits is left to that journey.
 
-Where the kernel proves the link, attribution is exact. The agent stamps an untagged
-outbound event with `"viaThread": "<event id>"` when the thread that wrote the request
-was, at that moment, serving exactly one inbound tagged request and had not yet written
-its response. The hub labels such a call `"attribution":"thread"`, parents it to that
+Where the kernel proves the link, attribution is exact, and only then. The agent stamps an
+untagged outbound event with `"viaThread": "<event id>"` only for 1:1 thread-per-request
+processes (never Go or other M:N runtimes): the process is known not to be Go, it has exactly
+one inbound request in flight, that request is tagged, and the same thread that read it now
+writes the call before its response. The hub labels such a call `"attribution":"thread"`, parents it to that
 request, and counts it in `threaded`. If the link does not resolve to a step of the
 journey, the call falls back to containment. `attribution` is one of `header` (carries
 the tag), `thread` (exact, by thread id) or `containment` (by timing).

@@ -131,3 +131,73 @@ func TestConnCarriesThreadLink(t *testing.T) {
 		t.Fatalf("inbound event: %+v", evs)
 	}
 }
+
+// Run 53199122224, case 5: Go moved conc-6's goroutine onto the thread that had
+// read conc-16. That thread had exactly one request, yet the outbound call was
+// conc-6's. Two requests are in flight in the process, so nothing may link.
+func TestThreadLinkRefusedWhenAnotherRequestIsInFlight(t *testing.T) {
+	p, _ := newTestPolicy(true)
+	p.beginServe(7, 100, true, "conc-16") // thread 100 reads request 16
+	p.beginServe(7, 200, true, "conc-6")  // thread 200 reads request 6
+	// request 6's goroutine migrates to thread 100 and writes its call there
+	if got := p.via(7, 100); got != "" {
+		t.Fatalf("migrated call was linked to %q", got)
+	}
+	if got := p.via(7, 200); got != "" {
+		t.Fatalf("no link while two requests are in flight, got %q", got)
+	}
+	// an untagged request in flight also makes the thread's caller uncertain
+	p.endServe(7, 200)
+	p.beginServe(7, 300, false, "plain")
+	if got := p.via(7, 100); got != "" {
+		t.Fatalf("untagged request in flight, got %q", got)
+	}
+	// alone again: the link holds
+	p.endServe(7, 300)
+	if got := p.via(7, 100); got != "conc-16" {
+		t.Fatalf("single request in the process, want conc-16, got %q", got)
+	}
+}
+
+func TestThreadLinkNeverForGoOrUnknownRuntime(t *testing.T) {
+	p, _ := newTestPolicy(true)
+	p.beginServe(7, 100, true, "in-1")
+	p.runtime = func(uint32) (bool, bool) { return true, true } // Go
+	if got := p.via(7, 100); got != "" {
+		t.Fatalf("Go process linked: %q", got)
+	}
+	p.runtime = func(uint32) (bool, bool) { return false, false } // /proc unreadable
+	if got := p.via(7, 100); got != "" {
+		t.Fatalf("unknown runtime linked: %q", got)
+	}
+	p.runtime = nil
+	if got := p.via(7, 100); got != "" {
+		t.Fatalf("no detector linked: %q", got)
+	}
+}
+
+func TestRuntimeCacheAsksOncePerPid(t *testing.T) {
+	calls := 0
+	c := newRuntimeCache(func(uint32) (bool, bool) { calls++; return true, true })
+	now := time.Now()
+	c.now = func() time.Time { return now }
+	c.lookup(5)
+	c.lookup(5)
+	if calls != 1 {
+		t.Fatalf("detector ran %d times", calls)
+	}
+	now = now.Add(knownTTL + time.Second)
+	c.lookup(5)
+	if calls != 2 {
+		t.Fatalf("answer should refresh after the TTL, calls=%d", calls)
+	}
+	unk := newRuntimeCache(func(uint32) (bool, bool) { calls++; return false, false })
+	unk.now = func() time.Time { return now }
+	before := calls
+	unk.lookup(6)
+	now = now.Add(unknownTTL + time.Second)
+	unk.lookup(6)
+	if calls-before != 2 {
+		t.Fatalf("unknown answers must be retried after a short time")
+	}
+}

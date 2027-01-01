@@ -20,22 +20,31 @@ misses every Express response that has a body.
 ## Attribution by thread id
 
 The kernel record carries the thread id (TID) of the task that made each syscall.
-The agent uses it for one exact rule: when a thread read a journey-tagged inbound
-request and has not yet written the response, and it is the only request that thread
-has in flight, an untagged outbound request that same thread writes is stamped
-`viaThread` with the inbound event's id. The hub shows it as `attribution: thread`.
-Nothing is injected into packets or headers, and no extra capability is needed.
+The agent uses it for one exact rule, and only for 1:1 thread-per-request processes
+(a Java servlet container on platform threads, classic Python or Ruby workers). A
+link is made only when all of these hold:
 
-**Limits.** It holds for blocking thread-per-request servers (Java servlets, classic
-Python/Ruby workers). It is withheld, and the hub falls back to timing containment, when:
+- the process is known not to be a Go binary (checked once per pid from the ELF
+  sections of `/proc/<pid>/exe`, so it needs the same `/proc` access as the socket
+  resolver; if it cannot be read, no link);
+- the process has exactly one inbound request in flight, tagged or not, on any thread;
+- that request is journey-tagged and was read by the thread that now writes the call.
 
-- the runtime moves a request between threads: Go (goroutines change OS thread), async
-  runtimes, thread-pool or executor hand-offs, reactive stacks;
-- one thread has more than one inbound request in flight: Node and other event loops,
-  HTTP pipelining;
-- the response was never seen (the link expires after `KUBETAPE_TAGGED_WINDOW`).
+Then the untagged outbound request is stamped `viaThread` with the inbound event's id and
+the hub shows `attribution: thread`. Nothing is injected into packets or headers, and no
+extra capability is needed.
 
-A hand-off to another thread is never guessed.
+**Why so strict.** Go and other M:N runtimes (goroutines, Java virtual threads) move a
+request between OS threads. A thread that read request A can later run request B's
+goroutine and write B's call, with A still the only request that thread holds. Only a
+process-wide check and the runtime check rule that out, so the link is refused instead of
+guessed. The cost is that a blocking server under concurrent load falls back to timing.
+
+In every refused case the hub falls back to timing containment, which counts overlapping
+candidates as unattributed and never guesses: Go, async and event-loop runtimes (Node),
+thread-pool or executor hand-offs, reactive stacks, several requests in flight, an
+unreadable `/proc`, or a response that was never seen (the link expires after
+`KUBETAPE_TAGGED_WINDOW`).
 
 ## Layout
 

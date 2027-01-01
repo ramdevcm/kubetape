@@ -53,17 +53,23 @@ type forwardPolicy struct {
 	mu      sync.Mutex
 	windows map[uint32]time.Time // tgid -> window expiry
 	threads map[threadKey]*threadState
+	procs   map[uint32]*threadState // tgid -> every inbound request in flight in the process
+
+	// runtime reports whether tgid runs a Go binary and whether that is known.
+	// The thread link is only trusted for a process known not to be Go.
+	runtime func(tgid uint32) (isGo, known bool)
 }
 
 // threadKey is one kernel thread (pid+tid) of a process.
 type threadKey struct{ tgid, tid uint32 }
 
-// threadState tracks the inbound requests one thread has read and not yet
-// answered. The thread link is exact only while that is exactly one request and
-// it is tagged: a blocking thread-per-request server (Java servlets and the
-// like) holds one request per thread, so any outbound call it writes meanwhile
-// is caused by it. An event loop or a goroutine scheduler multiplexes many
-// requests onto a thread, so inflight rises above one and the link is withheld.
+// threadState tracks the inbound requests a thread (or, in procs, a whole
+// process) has read and not yet answered. The thread link is used only for a
+// 1:1 thread-per-request process (a Java servlet container on platform threads,
+// classic Python or Ruby workers) and only while the process has exactly one
+// request in flight, tagged, read by this thread. Go and other M:N runtimes
+// (goroutines, Loom virtual threads) move requests between OS threads, so a TID
+// that read one request can later write another request's call: never linked.
 type threadState struct {
 	inflight int
 	parent   string // event id of the tagged request, valid while inflight == 1
@@ -77,7 +83,9 @@ func newForwardPolicy() *forwardPolicy {
 		now:        time.Now,
 		windows:    map[uint32]time.Time{},
 		threads:    map[threadKey]*threadState{},
+		procs:      map[uint32]*threadState{},
 	}
+	p.runtime = newRuntimeCache(detectGo).lookup
 	raw := os.Getenv("KUBETAPE_JOURNEY_HEADERS")
 	if strings.TrimSpace(raw) == "" {
 		raw = "X-Test-Id"
@@ -164,6 +172,16 @@ func (p *forwardPolicy) beginServe(tgid, tid uint32, tagged bool, id string) {
 	if p.threads == nil {
 		p.threads = map[threadKey]*threadState{}
 	}
+	if p.procs == nil {
+		p.procs = map[uint32]*threadState{}
+	}
+	ps := p.procs[tgid]
+	if ps == nil || now.After(ps.exp) {
+		ps = &threadState{}
+		p.procs[tgid] = ps
+	}
+	ps.inflight++
+	ps.exp = now.Add(p.window)
 	st := p.threads[k]
 	if st == nil || now.After(st.exp) { // a missed response must not poison the thread forever
 		st = &threadState{}
@@ -183,6 +201,13 @@ func (p *forwardPolicy) beginServe(tgid, tid uint32, tagged bool, id string) {
 			}
 		}
 	}
+	if len(p.procs) > 4096 {
+		for key, t := range p.procs {
+			if now.After(t.exp) {
+				delete(p.procs, key)
+			}
+		}
+	}
 }
 
 // endServe records that the inbound request the thread read has been answered.
@@ -190,6 +215,11 @@ func (p *forwardPolicy) endServe(tgid, tid uint32) {
 	k := threadKey{tgid, tid}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if ps := p.procs[tgid]; ps != nil {
+		if ps.inflight--; ps.inflight <= 0 {
+			delete(p.procs, tgid)
+		}
+	}
 	st := p.threads[k]
 	if st == nil {
 		return
@@ -203,12 +233,26 @@ func (p *forwardPolicy) endServe(tgid, tid uint32) {
 }
 
 // via returns the event id of the tagged inbound request thread (tgid, tid) is
-// serving alone, or "" when the thread rule does not hold.
+// serving alone, or "" when the link is not provably safe. It needs all of:
+// the process is known not to be a Go binary; it has exactly one inbound
+// request in flight (tagged or not, on any thread); and that request was read
+// by this very thread. Anything less falls back to timing on the hub.
 func (p *forwardPolicy) via(tgid, tid uint32) string {
+	if p.runtime == nil {
+		return ""
+	}
+	if isGo, known := p.runtime(tgid); !known || isGo {
+		return ""
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	now := p.now()
+	ps := p.procs[tgid]
+	if ps == nil || ps.inflight != 1 || now.After(ps.exp) {
+		return ""
+	}
 	st := p.threads[threadKey{tgid, tid}]
-	if st == nil || st.inflight != 1 || st.parent == "" || p.now().After(st.exp) {
+	if st == nil || st.inflight != 1 || st.parent == "" || now.After(st.exp) {
 		return ""
 	}
 	return st.parent
