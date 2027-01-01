@@ -109,7 +109,12 @@ jobs:
           chmod +x bundle/bpfverify bundle/vm-verify.sh
           ls -l bundle
           file bundle/bpfverify
-      - name: load every BPF program in a ${{ matrix.kernel }} kernel
+      # Boot only. The action pastes its cmd into an ssh heredoc and the runner does not
+      # surface what it prints, so the real work runs in the host steps below, where
+      # output and exit codes are ours to capture and annotate.
+      - name: boot a ${{ matrix.kernel }} kernel
+        id: vm
+        continue-on-error: true
         uses: cilium/little-vm-helper@v0.0.35
         with:
           test-name: ebpf-verify-${{ matrix.kernel }}
@@ -120,25 +125,57 @@ jobs:
           install-dependencies: "true"
           cpu: 2
           mem: 4G
-          # The action pastes cmd into an unquoted heredoc run with set -eu, so
-          # every $ here must be escaped. The real work is in vm-verify.sh.
           cmd: |
-            if [ -f /host/bundle/vm-verify.sh ]; then
-              bash /host/bundle/vm-verify.sh ${{ matrix.kernel }}
-            else
-              echo "::error title=ebpf-verify ${{ matrix.kernel }}::/host/bundle/vm-verify.sh is not visible in the VM; /host holds: \$(ls /host 2>&1 | head -20 | tr '\\n' ' ')"
-              exit 1
-            fi
-      - name: VM console on failure
-        if: failure()
+            uname -r
+      - name: report the boot result
+        if: always()
         run: |
-          echo "::error title=ebpf-verify ${{ matrix.kernel }} console::$(tail -n 25 /tmp/console.log 2>/dev/null | sed 's/\r//' | sed ':a;N;$!ba;s/\n/%0A/g' | cut -c1-3000)"
+          echo "boot step outcome: ${{ steps.vm.outcome }}"
+          if [ "${{ steps.vm.outcome }}" != success ]; then
+            {
+              echo "boot step: ${{ steps.vm.outcome }}"
+              echo "/dev/kvm: $(ls -l /dev/kvm 2>&1)"
+              echo "lvh: $(command -v lvh || echo missing)"
+              echo "images: $(ls /tmp/images/amd64/images 2>&1 | head -5 | tr '\n' ' ')"
+              echo "qemu: $(pgrep -a qemu 2>&1 | cut -c1-160 | head -2)"
+              echo "--- console"; tail -n 25 /tmp/console.log 2>&1 | tr -d '\r'
+            } | head -c 3500 | sed 's/%/%25/g' | awk -v t="ebpf-verify ${{ matrix.kernel }}: VM did not come up" 'BEGIN{m=""} {m=m $0 "%0A"} END{print "::error title=" t "::" m}'
+          fi
+      - name: load every BPF program in the VM
+        id: verify
+        if: steps.vm.outcome == 'success'
+        run: |
+          set +e
+          out=vm-out-${{ matrix.kernel }}.txt
+          ssh -p 2222 -o StrictHostKeyChecking=no -o ConnectTimeout=20 root@localhost \
+            "bash /host/bundle/vm-verify.sh ${{ matrix.kernel }}" > "$out" 2>&1
+          rc=$?
+          grep -v '^::error' "$out"
+          echo "vm-verify exit code: $rc"
+          [ $rc -eq 0 ] && exit 0
+          if grep -q '^::error' "$out"; then
+            grep '^::error' "$out"
+          else
+            { echo "exit code $rc (255 means ssh itself failed)"; tail -n 20 "$out"; } | head -c 3500 | sed 's/%/%25/g' \
+              | awk -v t="ebpf-verify ${{ matrix.kernel }}" '{m=m $0 "%0A"} END{print "::error title=" t "::" m}'
+          fi
+          exit $rc
+      - name: VM console on failure
+        if: failure() && steps.vm.outcome == 'success'
+        run: |
+          tail -n 25 /tmp/console.log 2>/dev/null | tr -d '\r' | head -c 3500 | sed 's/%/%25/g' \
+            | awk -v t="ebpf-verify ${{ matrix.kernel }} console" '{m=m $0 "%0A"} END{print "::error title=" t "::" m}'
+      - name: fail when the VM never came up
+        if: steps.vm.outcome != 'success'
+        run: exit 1
       - name: upload verifier log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: verifier-log-${{ matrix.kernel }}
-          path: bpfverify-${{ matrix.kernel }}.log
+          path: |
+            bpfverify-${{ matrix.kernel }}.log
+            vm-out-${{ matrix.kernel }}.txt
           if-no-files-found: warn
 
   chart:
