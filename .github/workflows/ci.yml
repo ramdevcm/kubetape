@@ -97,6 +97,7 @@ jobs:
           - {kernel: "7.2", experimental: false}    # newest stable offered by LVH
           - {kernel: "bpf-next", experimental: true} # early warning, non-blocking
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: {name: ebpf-bundle, path: bundle}
       - name: enable KVM
@@ -104,7 +105,10 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          chmod +x bundle/bpfverify
+          cp .github/scripts/vm-verify.sh bundle/
+          chmod +x bundle/bpfverify bundle/vm-verify.sh
+          ls -l bundle
+          file bundle/bpfverify
       - name: load every BPF program in a ${{ matrix.kernel }} kernel
         uses: cilium/little-vm-helper@v0.0.35
         with:
@@ -116,17 +120,19 @@ jobs:
           install-dependencies: "true"
           cpu: 2
           mem: 4G
+          # The action pastes cmd into an unquoted heredoc run with set -eu, so
+          # every $ here must be escaped. The real work is in vm-verify.sh.
           cmd: |
-            set -x
-            uname -a
-            ls -l /sys/kernel/btf/vmlinux
-            cd /host/bundle
-            if ./bpfverify capture_bpfel.o pkt_bpfel.o conn_bpfel.o > /host/bpfverify-${{ matrix.kernel }}.log 2>&1; then
-              cat /host/bpfverify-${{ matrix.kernel }}.log
+            if [ -f /host/bundle/vm-verify.sh ]; then
+              bash /host/bundle/vm-verify.sh ${{ matrix.kernel }}
             else
-              cat /host/bpfverify-${{ matrix.kernel }}.log
+              echo "::error title=ebpf-verify ${{ matrix.kernel }}::/host/bundle/vm-verify.sh is not visible in the VM; /host holds: \$(ls /host 2>&1 | head -20 | tr '\\n' ' ')"
               exit 1
             fi
+      - name: VM console on failure
+        if: failure()
+        run: |
+          echo "::error title=ebpf-verify ${{ matrix.kernel }} console::$(tail -n 25 /tmp/console.log 2>/dev/null | sed 's/\r//' | sed ':a;N;$!ba;s/\n/%0A/g' | cut -c1-3000)"
       - name: upload verifier log
         if: always()
         uses: actions/upload-artifact@v4
