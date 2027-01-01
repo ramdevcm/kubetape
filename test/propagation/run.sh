@@ -105,7 +105,16 @@ otel)
   send java-otel "otel-$tid" -H "traceparent: 00-$tid-$(openssl rand -hex 8)-01"
   run "4. OpenTelemetry Operator + Java agent, journeyHeaders=traceparent, svc-b drops X-Test-Id" \
     python3 "$HERE/check.py" otel "$tid"
-  [ $rc -ne 0 ] && cluster_diag "otel run"
+  if [ $rc -ne 0 ]; then
+    cluster_diag "otel run"
+    {
+      for d in svc-a svc-b; do
+        echo "--- $d: env and startup log"
+        kubectl -n java-otel get pod -l app=$d -o jsonpath='{.items[0].spec.containers[0].env[?(@.name=="JAVA_TOOL_OPTIONS")].value}{"\n"}{.items[0].spec.initContainers[*].image}{"\n"}' 2>&1
+        kubectl -n java-otel logs -l app=$d --tail=12 2>&1
+      done
+    } | ann "otel run: java pods"
+  fi
   ;;
 *) echo "usage: $0 core|otel" >&2; exit 2 ;;
 esac

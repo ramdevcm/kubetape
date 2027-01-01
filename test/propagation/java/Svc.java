@@ -3,7 +3,9 @@
 // serves each request on a worker thread and calls downstream synchronously.
 // Env: SVC_NAME, SVC_PORT, SVC_NEXT (csv urls), FORWARD_HEADER (false = drop the
 // journey headers), DELAY_MS. X-App-Req is always forwarded (test identity).
-// Run with `java Svc.java` (JDK source launcher), no build step.
+// Compiled at image build (javac) and run as a normal class, so bytecode agents see it.
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -31,8 +33,30 @@ public class Svc {
 
     HttpServer srv = HttpServer.create(new InetSocketAddress(port), 0);
     srv.setExecutor(Executors.newFixedThreadPool(32));
-    srv.createContext("/healthz", ex -> { byte[] b = "ok".getBytes(); ex.sendResponseHeaders(200, b.length); ex.getResponseBody().write(b); ex.close(); });
-    srv.createContext("/", ex -> {
+    srv.createContext("/healthz", new Health());
+    srv.createContext("/", new Work(client, name, nextCsv, forward, delay, hdrs));
+    srv.start();
+    System.out.println("[" + name + "] listening on :" + port + " next=" + nextCsv);
+  }
+
+  // Named classes, not lambdas: bytecode agents instrument HttpHandler implementations by
+  // class, and a lambda's hidden class is not reliably matched.
+  static class Health implements HttpHandler {
+    public void handle(HttpExchange ex) throws java.io.IOException {
+      byte[] b = "ok".getBytes(StandardCharsets.UTF_8);
+      ex.sendResponseHeaders(200, b.length);
+      ex.getResponseBody().write(b);
+      ex.close();
+    }
+  }
+
+  static class Work implements HttpHandler {
+    final HttpClient client; final String name, nextCsv; final boolean forward; final long delay; final List<String> hdrs;
+    Work(HttpClient c, String n, String next, boolean f, long d, List<String> h) {
+      client = c; name = n; nextCsv = next; forward = f; delay = d; hdrs = h;
+    }
+
+    public void handle(HttpExchange ex) throws java.io.IOException {
       try {
         ex.getRequestBody().readAllBytes();
         for (String u : nextCsv.split(",")) {
@@ -51,10 +75,10 @@ public class Svc {
         ex.sendResponseHeaders(200, b.length);
         ex.getResponseBody().write(b);
       } catch (Exception e) {
-        try { ex.sendResponseHeaders(502, -1); } catch (Exception ignored) {}
-      } finally { ex.close(); }
-    });
-    srv.start();
-    System.out.println("[" + name + "] listening on :" + port + " next=" + nextCsv);
+        try { ex.sendResponseHeaders(502, -1); } catch (Exception ignored) { }
+      } finally {
+        ex.close();
+      }
+    }
   }
 }
