@@ -4,6 +4,12 @@ on:
   pull_request:
 permissions:
   contents: read
+env:
+  # Dated little-vm-helper image build, shared by every kernel in ebpf-verify. The
+  # moving "-main" tags break the action's image file lookup, and a date keeps runs
+  # reproducible. To bump: see RELEASING.md.
+  LVH_IMAGE_DATE: "20261215.093431"
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -119,7 +125,7 @@ jobs:
         with:
           test-name: ebpf-verify-${{ matrix.kernel }}
           image: kind
-          image-version: ${{ matrix.kernel }}-main
+          image-version: ${{ matrix.kernel }}-${{ env.LVH_IMAGE_DATE }}
           images-folder-parent: /tmp
           host-mount: ./
           install-dependencies: "true"
