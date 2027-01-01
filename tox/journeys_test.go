@@ -385,3 +385,62 @@ func TestThreadLinkBeatsCrossJourneyOverlap(t *testing.T) {
 		t.Fatalf("threaded=%d contained=%d", d.Threaded, d.Contained)
 	}
 }
+
+// CI run 2, single-node kind: every hop was captured on the caller (dst named by
+// Service) and on the callee (dst named by pod). Both resolve their source.
+func TestDedupServiceVersusPodCapture(t *testing.T) {
+	ns := "go-fwd"
+	ep := func(pod string) Endpoint { return Endpoint{Namespace: ns, Pod: pod, IP: "10.244.0.5", Port: 8080} }
+	mk := func(id string, at time.Duration, src, dst string) *Event {
+		return &Event{ID: id, Journey: "go-1", Timestamp: t0.Add(at).Format(time.RFC3339Nano), DurationMs: 3,
+			Src: ep(src), Dst: ep(dst), Protocol: "http",
+			Request:  &Request{Method: "POST", Path: "/work", Headers: map[string]string{"X-Test-Id": "go-1"}},
+			Response: &Response{Status: 200}}
+	}
+	const podA, podB = "svc-a-5d775bf984-rrjlx", "svc-b-7c9d8b6f4-2xk9p"
+	steps := []*Event{
+		mk("a-svc", 0, "client", "svc-a"),
+		mk("a-pod", 120*time.Microsecond, "client", podA),
+		mk("b-svc", time.Millisecond, "svc-a", "svc-b"),
+		mk("b-pod", time.Millisecond+90*time.Microsecond, "svc-a", podB),
+	}
+	jn := &Journey{ID: "go-1", Header: "X-Test-Id", First: t0, Last: t0.Add(2 * time.Millisecond), Steps: steps}
+	d := assemble(jn, nil)
+	if len(d.Steps) != 2 {
+		t.Fatalf("steps=%d, want 2 (one per hop): %+v", len(d.Steps), d.Steps)
+	}
+	if d.Steps[0].Event.ID != "a-pod" || d.Steps[1].Event.ID != "b-pod" {
+		t.Fatalf("the pod-level capture must survive, got %s and %s", d.Steps[0].Event.ID, d.Steps[1].Event.ID)
+	}
+
+	// listed in the other order, same outcome
+	jn2 := &Journey{ID: "go-1", Steps: []*Event{steps[1], steps[0]}, First: t0, Last: t0}
+	if d := assemble(jn2, nil); len(d.Steps) != 1 || d.Steps[0].Event.ID != "a-pod" {
+		t.Fatalf("order must not matter: %+v", d.Steps)
+	}
+
+	// two real calls are kept: a different path, another status, or another journey
+	other := mk("x", 120*time.Microsecond, "client", podA)
+	other.Request.Path = "/other"
+	if sameHop(steps[0], other) {
+		t.Fatal("different path is a different call")
+	}
+	other = mk("x", 120*time.Microsecond, "client", podA)
+	other.Response.Status = 500
+	if sameHop(steps[0], other) {
+		t.Fatal("different status is a different call")
+	}
+	other = mk("x", 120*time.Microsecond, "client", podA)
+	other.Journey = "go-2"
+	if sameHop(steps[0], other) {
+		t.Fatal("different journey is a different call")
+	}
+	other = mk("x", 120*time.Microsecond, "someone-else", podA)
+	if sameHop(steps[0], other) {
+		t.Fatal("different caller is a different call")
+	}
+	// two pods of one service are two calls, not a Service/pod pair
+	if sameHop(mk("p1", 0, "client", podA), mk("p2", 0, "client", "svc-a-5d775bf984-zzzzz")) {
+		t.Fatal("two pod-level captures are two calls")
+	}
+}

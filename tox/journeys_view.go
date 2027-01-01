@@ -92,9 +92,9 @@ const maxContainDepth = 8
 // dedupMirror. Input must be ascending by time; output preserves order.
 func dedupHops(steps []*Event) []*Event {
 	out := make([]*Event, 0, len(steps))
-	dropped := map[*Event]bool{}
+	gone := map[*Event]bool{} // dropped as a mirror, or already folded into an earlier step
 	for i, a := range steps {
-		if dropped[a] {
+		if gone[a] {
 			continue
 		}
 		ta := eventTime(a)
@@ -103,35 +103,60 @@ func dedupHops(steps []*Event) []*Event {
 			if eventTime(b).Sub(ta) > dedupMirror {
 				break
 			}
-			if dropped[b] || !sameHop(a, b) {
+			if gone[b] || !sameHop(a, b) {
 				continue
 			}
-			// mirror found: keep the side that names its caller
-			if unresolvedSrc(a) {
-				dropped[a] = true
+			// mirror found: keep the side that names its caller, or the pod-level side
+			gone[b] = true // b is either dropped or becomes the survivor; its own turn is done
+			if preferSecond(a, b) {
 				a = b
-			} else {
-				dropped[b] = true
 			}
 		}
-		if !dropped[a] {
-			out = append(out, a)
-		}
+		out = append(out, a)
 	}
 	return out
 }
 
+// serviceAndPod reports whether one name is a Service and the other a pod
+// behind it (pod names extend the workload name: svc-a, svc-a-5d775bf984-x7k2p).
+func serviceAndPod(x, y string) bool {
+	if len(x) > len(y) {
+		x, y = y, x
+	}
+	return x != y && strings.HasPrefix(y, x+"-")
+}
+
+// preferSecond picks the survivor of a mirror pair: the side that names its
+// caller, else the pod-level side (the longer name) over the Service name.
+func preferSecond(a, b *Event) bool {
+	if unresolvedSrc(a) != unresolvedSrc(b) {
+		return unresolvedSrc(a)
+	}
+	return len(b.Dst.Pod) > len(a.Dst.Pod)
+}
+
 func unresolvedSrc(e *Event) bool { return e.Src.Pod == "" && e.Src.IP == "" }
 
-// sameHop is true only for a caller-side/callee-side pair of one call: exactly
-// one side has the unresolved source the callee-side capture produces. Two
-// captures that both name their caller are two calls, however close in time.
+// sameHop is true only for the two captures of one call. There are two shapes:
+//   - caller-side and callee-side where exactly one side has the unresolved
+//     source the callee-side capture produces;
+//   - both sides name the same caller but the destination differs in level: the
+//     caller-side capture names the Service (Host header fallback), the
+//     callee-side one names the pod behind it.
+//
+// Two captures that both name their caller and the same destination are two
+// calls, however close in time.
 func sameHop(a, b *Event) bool {
-	if workloadID(a.Dst) != workloadID(b.Dst) || a.Dst.Pod == "" {
+	if workloadID(a.Dst) != workloadID(b.Dst) || a.Dst.Pod == "" || b.Dst.Pod == "" {
+		return false
+	}
+	if a.Journey != b.Journey {
 		return false
 	}
 	if unresolvedSrc(a) == unresolvedSrc(b) {
-		return false
+		if unresolvedSrc(a) || workloadID(a.Src) != workloadID(b.Src) || !serviceAndPod(a.Dst.Pod, b.Dst.Pod) {
+			return false
+		}
 	}
 	ra, rb := a.Request, b.Request
 	if ra == nil || rb == nil || ra.Method != rb.Method || ra.Path != rb.Path {
