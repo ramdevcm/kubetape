@@ -347,6 +347,67 @@ jobs:
           kubectl -n opentelemetry-operator-system logs deploy/opentelemetry-operator-controller-manager --tail=60 || true
           kubectl get events -A --sort-by=.lastTimestamp | tail -40 || true
 
+  report-action:
+    # Self-test for .github/actions/kubetape-report: a tagged request through the sample chain,
+    # then the action against the live hub with a replay.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: build images (no push)
+        run: |
+          docker build -f deploy/Dockerfile.tox   -t kubetape/tox:e2e   .
+          docker build -f deploy/Dockerfile.agent -t kubetape/agent:e2e .
+          docker build -t kubetape/sample:e2e test/sample
+      - uses: helm/kind-action@v1
+        with: {cluster_name: kubetape}
+      - run: kind load docker-image kubetape/tox:e2e kubetape/agent:e2e kubetape/sample:e2e --name kubetape
+      - name: install kubetape and the sample chain
+        run: |
+          helm install kubetape deploy/helm/kubetape -n kubetape --create-namespace \
+            --set tox.image.fullImage=kubetape/tox:e2e --set agent.image.fullImage=kubetape/agent:e2e \
+            --set image.pullPolicy=Never --set agent.seccompProfile=RuntimeDefault \
+            --set 'agent.captureNamespaces={report-demo}' \
+            --set agent.forward=tagged --set 'tox.journeyHeaders={X-Test-Id}'
+          kubectl -n kubetape rollout status deploy/kubetape-tox --timeout=180s
+          kubectl -n kubetape rollout status ds/kubetape-agent --timeout=180s
+          NS=report-demo IMAGE=kubetape/sample:e2e B_FORWARD=true B_DELAY_MS=0 OTEL_INJECT=false \
+            envsubst < test/propagation/chain.yaml.tmpl | kubectl apply -f -
+          for d in svc-a svc-b svc-c; do kubectl -n report-demo rollout status deploy/$d --timeout=240s; done
+          kubectl -n report-demo wait --for=condition=Ready pod/client --timeout=120s
+      - name: send a tagged request
+        id: send
+        run: |
+          for i in 1 2 3; do kubectl -n report-demo exec client -- curl -s -o /dev/null -X POST http://svc-a:8080/work; done
+          sleep 10
+          id=report-$RANDOM$RANDOM
+          kubectl -n report-demo exec client -- curl -s -o /dev/null -X POST -H "X-App-Req: $id" -H "X-Test-Id: $id" http://svc-a:8080/work
+          sleep 10
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          kubectl -n kubetape port-forward svc/kubetape-tox 8080:8080 >/dev/null 2>&1 &
+          for _ in $(seq 1 20); do curl -sf http://localhost:8080/healthz >/dev/null && break; sleep 1; done
+      - name: report
+        id: report
+        uses: ./.github/actions/kubetape-report
+        with:
+          hub-url: http://localhost:8080
+          test-ids: ${{ steps.send.outputs.id }}
+          replay-target: http://svc-a.report-demo.svc.cluster.local:8080
+          comment: "false"
+      - name: check the report
+        run: |
+          cat "${{ steps.report.outputs.report }}"
+          grep -q "Journey \`${{ steps.send.outputs.id }}\`" "${{ steps.report.outputs.report }}"
+          grep -q '| 1 |' "${{ steps.report.outputs.report }}"
+          grep -q 'Replay' "${{ steps.report.outputs.report }}"
+      - name: dump on failure
+        if: failure()
+        run: |
+          kubectl -n kubetape logs ds/kubetape-agent --tail=100 || true
+          kubectl -n kubetape logs deploy/kubetape-tox --tail=100 || true
+          kubectl -n report-demo get pods -o wide || true
+
   naming:
     runs-on: ubuntu-latest
     steps:

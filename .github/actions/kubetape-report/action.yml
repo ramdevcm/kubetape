@@ -1,0 +1,62 @@
+name: Kubetape report
+description: When a test fails, fetch its journey from the Kubetape hub, optionally replay it, and post the result to the job summary and the pull request.
+inputs:
+  hub-url:
+    description: Base URL of the Kubetape hub, reachable from the runner (for example http://localhost:8080 behind a port-forward).
+    required: true
+  test-ids:
+    description: The journey header values (X-Test-Id) of the failed tests, separated by commas, spaces or newlines.
+    required: true
+  replay-target:
+    description: Base URL to replay the journey against. Empty means no replay.
+    required: false
+    default: ''
+  hub-user:
+    description: Basic-auth user for the hub, if it is protected.
+    required: false
+    default: ''
+  hub-password:
+    description: Basic-auth password for the hub.
+    required: false
+    default: ''
+  wait-seconds:
+    description: How long to wait for the hub to have the journey.
+    required: false
+    default: '30'
+  replay-timeout:
+    description: How long to wait for a replay to finish, in seconds.
+    required: false
+    default: '120'
+  comment:
+    description: Post or update one pull request comment. Needs pull-requests write permission.
+    required: false
+    default: 'true'
+  pr-number:
+    description: Pull request to comment on. Defaults to the one that triggered the workflow.
+    required: false
+    default: ''
+  github-token:
+    description: Token used for the comment.
+    required: false
+    default: ${{ github.token }}
+outputs:
+  report:
+    description: Path of the markdown report on the runner.
+    value: ${{ steps.report.outputs.report }}
+runs:
+  using: composite
+  steps:
+    - id: report
+      shell: bash
+      env:
+        HUB_URL: ${{ inputs.hub-url }}
+        TEST_IDS: ${{ inputs.test-ids }}
+        REPLAY_TARGET: ${{ inputs.replay-target }}
+        HUB_USER: ${{ inputs.hub-user }}
+        HUB_PASSWORD: ${{ inputs.hub-password }}
+        WAIT_SECONDS: ${{ inputs.wait-seconds }}
+        REPLAY_TIMEOUT: ${{ inputs.replay-timeout }}
+        COMMENT: ${{ inputs.comment }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: bash "${{ github.action_path }}/report.sh"
