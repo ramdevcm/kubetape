@@ -1,16 +1,16 @@
 # kubetape
 
-**See what one request did across your Kubernetes services, then replay it.**
+**A test failed in your cluster. See every call it made, then replay it.**
 
-kubetape is a request-journey and replay tool for Kubernetes. One eBPF agent per node reads plaintext HTTP/1.1 off the socket syscalls. The hub (`tox`) groups calls by a header you choose (default `X-Test-Id`) into a **journey**, and can replay that journey against another environment and diff the responses.
+kubetape is for QA engineers and backend developers who debug failed tests in dev, staging and CI clusters. Tag the test's requests with one header (default `X-Test-Id`). kubetape shows the journey across your services, then replays it against another environment and diffs each response.
 
-> **Status:** early. HTTP/1.1 only. No TLS decryption, no HTTP/2 or gRPC, no PCAP export, no published overhead benchmark. See [What kubetape can't see](#what-kubetape-cant-see).
+> **Status:** early. HTTP/1.1 only. No TLS decryption, no HTTP/2 or gRPC, no published overhead benchmark. It is a debugging tool, not an observability platform. See [What kubetape can't see](#what-kubetape-cant-see).
 
 ## The problem
 
-A test fails. The response says 500. The cause is two services downstream. Today you grep logs in three places, port-forward, and guess which call came from your test.
+A test fails with a 500. The cause is two services downstream. You grep logs in three places and guess which call came from your test.
 
-Tag the test's requests with one header. kubetape shows every hop that carried it, in order, including the calls those services made while serving it, then lets you replay the whole journey elsewhere.
+With kubetape you open the test's journey, find the failing hop, and replay it. A GitHub Action that attaches the failing journey to a pull request is coming soon.
 
 ## What you get
 
