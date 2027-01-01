@@ -2,7 +2,10 @@
 
 package main
 
-import "testing"
+import (
+	"net/http"
+	"testing"
+)
 
 func TestFlattenHeaderRedaction(t *testing.T) {
 	in := map[string][]string{
